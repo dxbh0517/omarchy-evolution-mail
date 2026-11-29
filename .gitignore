@@ -1,0 +1,24 @@
+# Build and test output
+/build/
+/_build/
+*.o
+*.so
+*.gcda
+*.gcno
+/tests/**/out/
+/tests/**/*.log
+
+# Downloaded upstream tarballs and unpacked trees (never committed)
+/upstream/*.tar.*
+/upstream/src/
+
+# Editor / OS
+*.swp
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# Local env and secrets
+.env
+.env.*

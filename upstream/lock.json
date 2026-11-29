@@ -1,0 +1,27 @@
+{
+  "version": "3.62.2",
+  "components": {
+    "evolution-data-server": {
+      "url": "https://download.gnome.org/sources/evolution-data-server/3.62/evolution-data-server-3.62.2.tar.xz",
+      "sha256": "7872fc206b682e8fd8899bb251ad8790704f7b84f3bade48700051333573253d",
+      "git_url": "https://gitlab.gnome.org/GNOME/evolution-data-server.git",
+      "git_tag": "3.62.2",
+      "git_commit": "427e0fdbd4f78c791cedb9cf83ab6fe5ec6a973c"
+    },
+    "evolution": {
+      "url": "https://download.gnome.org/sources/evolution/3.62/evolution-3.62.2.tar.xz",
+      "sha256": "7940f3e465574e65ce8e3235a29d53c0e549341e16a6a82174f255e33d18cfa7",
+      "git_url": "https://gitlab.gnome.org/GNOME/evolution.git",
+      "git_tag": "3.62.2",
+      "git_commit": "d0f083cc54276d86225736ff3d1d1acccb18c935"
+    },
+    "evolution-ews": {
+      "url": "https://download.gnome.org/sources/evolution-ews/3.62/evolution-ews-3.62.2.tar.xz",
+      "sha256": "34ec9a82518ff91ea352193241e81827b384c75767fcad52a15a1c328e4c21ee",
+      "git_url": "https://gitlab.gnome.org/GNOME/evolution-ews.git",
+      "git_tag": "3.62.2",
+      "git_commit": "3875d4914f02a5262edfa6bb554482238515d214"
+    }
+  },
+  "build_order": ["evolution-data-server", "evolution", "evolution-ews"]
+}

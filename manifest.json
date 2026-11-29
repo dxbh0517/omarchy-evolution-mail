@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "dxbh.evolution-mail",
+  "name": "Evolution Mail for Omarchy",
+  "version": "0.0.1",
+  "author": "dxbh0517",
+  "license": "MIT",
+  "description": "A patched GNOME Evolution 3.62.2 built into your home, with an Apple Mail–style layout, its own themes and an Omarchy bar widget for unread mail.",
+  "kinds": [
+    "service",
+    "bar-widget"
+  ],
+  "activation": "on-demand",
+  "entryPoints": {
+    "service": "plugin/Service.qml",
+    "barWidget": "plugin/BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Mail",
+    "description": "Unread mail at a glance; click to open Evolution Mail.",
+    "category": "Communication",
+    "aliases": [
+      "mail",
+      "email",
+      "evolution",
+      "inbox"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

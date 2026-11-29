@@ -1,0 +1,21 @@
+License for modules/ and patches/
+=================================
+
+The following parts of this repository are licensed under the GNU Lesser
+General Public License, version 2.1 or (at your option) any later version
+(SPDX: LGPL-2.1-or-later), the same license as GNOME Evolution,
+Evolution Data Server and Evolution EWS:
+
+  - modules/dxbh-omarchy/**   out-of-tree Evolution module
+  - patches/**                patches against upstream Evolution sources
+
+Every file in those trees carries the header
+
+  SPDX-License-Identifier: LGPL-2.1-or-later
+
+The full license text is published by the Free Software Foundation at
+https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt and ships with the
+upstream Evolution sources (COPYING) that the bootstrap downloads and verifies
+against upstream/lock.json.
+
+Everything else in this repository is MIT licensed; see LICENSE.

@@ -1,0 +1,9 @@
+# Dev-only checkout of upstream Evolution, used by scripts/dev/patches-* to
+# rebase the patch series. `omarchy plugin add` never clones submodules, and
+# `update = none` keeps `git submodule update` from fetching it by accident.
+# Its commit must equal upstream/lock.json .components.evolution.git_commit.
+[submodule "upstream/evolution"]
+	path = upstream/evolution
+	url = https://gitlab.gnome.org/GNOME/evolution.git
+	update = none
+	shallow = true

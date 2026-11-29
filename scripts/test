@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Runs every test suite in order and stops at the first failure.
+# Suites that a slice has not delivered yet are skipped with a note.
+set -euo pipefail
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo"
+
+run() { echo "==> $*"; "$@"; }
+
+run make --no-print-directory validate
+
+for suite in test-shell test-qml test-css; do
+  run make --no-print-directory "$suite"
+done
+
+echo "==> all suites passed"
