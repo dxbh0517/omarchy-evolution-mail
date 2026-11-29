@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:30:13 -0500
+Subject: [PATCH] shell: add EShell:keep-running and a --background option
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add a generic EShell:keep-running property. While it is TRUE the
+application holds itself and closing the last visible shell window hides
+it instead of quitting; the next g_application_activate() presents the
+hidden window again. Explicit quits (File > Quit, --quit, session end)
+drop the hold and quit as before.
+
+Add --background, which starts the primary instance without opening a
+window and turns keep-running on for that session. A later activation
+creates the first window.
+
+The shell only provides the hook. Whether to keep running (a settings
+key, a tray, a bar widget) is policy for extensions to set.
+
+Upstream-Status: Pending
+Covers: PLAN.md §2 patch 2; CONTRACT GSettings keep-running (module sets the property)
+Patch-Name: shell-keep-running-on-close-property-and-background-flag
+---
+ src/shell/e-shell.c | 126 +++++++++++++++++++++++++++++++++++++++++++-
+ src/shell/e-shell.h |   3 ++
+ 2 files changed, 128 insertions(+), 1 deletion(-)
+
+diff --git a/src/shell/e-shell.c b/src/shell/e-shell.c
+index 3aa78b3dc3e8660ebe8d626bf5da43579b38ee5c..eaf864c77766795d91a9e3f0f14f551eecaf5835 100644
+--- a/src/shell/e-shell.c
++++ b/src/shell/e-shell.c
+@@ -74,6 +74,8 @@ struct _EShellPrivate {
+ 	guint ready_to_quit : 1;
+ 	guint safe_mode : 1;
+ 	guint activate_created_window : 1;
++	guint keep_running : 1;
++	guint keep_running_held : 1;
+ };
+ 
+ enum {
+@@ -85,6 +87,7 @@ enum {
+ 	PROP_ONLINE,
+ 	PROP_REGISTRY,
+ 	PROP_CREDENTIALS_PROMPTER,
++	PROP_KEEP_RUNNING,
+ 	N_PROPS
+ };
+ 
+@@ -140,15 +143,43 @@ shell_window_removed_cb (EShell *shell)
+ 	g_return_if_fail (E_IS_SHELL (shell));
+ 
+ 	if (!gtk_application_get_windows (GTK_APPLICATION (shell)) &&
+-	    !shell->priv->ready_to_quit)
++	    !shell->priv->ready_to_quit &&
++	    !shell->priv->keep_running)
+ 		e_shell_quit (shell, E_SHELL_QUIT_LAST_WINDOW);
+ }
+ 
++static gboolean
++shell_has_other_visible_shell_window (GtkApplication *application,
++                                      GtkWindow *window)
++{
++	GList *link;
++
++	for (link = gtk_application_get_windows (application); link; link = g_list_next (link)) {
++		GtkWidget *other = link->data;
++
++		if (other != (GtkWidget *) window &&
++		    E_IS_SHELL_WINDOW (other) &&
++		    gtk_widget_get_visible (other))
++			return TRUE;
++	}
++
++	return FALSE;
++}
++
+ static gboolean
+ shell_window_delete_event_cb (GtkWindow *window,
+                               GdkEvent *event,
+                               GtkApplication *application)
+ {
++	/* With EShell:keep-running set, closing the last visible shell
++	 * window only hides it; g_application_activate() presents it again. */
++	if (E_SHELL (application)->priv->keep_running &&
++	    E_IS_SHELL_WINDOW (window) &&
++	    !shell_has_other_visible_shell_window (application, window)) {
++		gtk_widget_hide (GTK_WIDGET (window));
++		return TRUE;
++	}
++
+ 	/* If other windows are open we can safely close this one. */
+ 	if (g_list_length (gtk_application_get_windows (application)) > 1)
+ 		return FALSE;
+@@ -481,6 +512,13 @@ shell_ready_for_quit (EShell *shell,
+ 		shell->priv->prepare_quit_timeout_id = 0;
+ 	}
+ 
++	/* Drop the keep-running hold, otherwise the application
++	 * would outlive its last window on an explicit quit. */
++	if (shell->priv->keep_running_held) {
++		shell->priv->keep_running_held = FALSE;
++		g_application_release (G_APPLICATION (shell));
++	}
++
+ 	/* Destroy all watched windows.  Note, we iterate over a -copy-
+ 	 * of the watched windows list because the act of destroying a
+ 	 * watched window will modify the watched windows list, which
+@@ -1678,6 +1716,12 @@ shell_set_property (GObject *object,
+ 				E_SHELL (object),
+ 				g_value_get_boolean (value));
+ 			return;
++
++		case PROP_KEEP_RUNNING:
++			e_shell_set_keep_running (
++				E_SHELL (object),
++				g_value_get_boolean (value));
++			return;
+ 	}
+ 
+ 	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
+@@ -1731,6 +1775,12 @@ shell_get_property (GObject *object,
+ 				value, e_shell_get_credentials_prompter (
+ 				E_SHELL (object)));
+ 			return;
++
++		case PROP_KEEP_RUNNING:
++			g_value_set_boolean (
++				value, e_shell_get_keep_running (
++				E_SHELL (object)));
++			return;
+ 	}
+ 
+ 	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
+@@ -2006,6 +2056,7 @@ static gboolean disable_preview = FALSE;
+ static gboolean import_uris = FALSE;
+ static gboolean view_uris = FALSE;
+ static gboolean quit = FALSE;
++static gboolean start_in_background = FALSE;
+ 
+ static gchar *geometry = NULL;
+ static gchar *requested_view = NULL;
+@@ -2054,6 +2105,8 @@ static GOptionEntry app_options[] = {
+ 	  N_("View URIs or filenames given as rest of arguments."), NULL },
+ 	{ "quit", 'q', 0, G_OPTION_ARG_NONE, &quit,
+ 	  N_("Request a running Evolution process to quit"), NULL },
++	{ "background", '\0', 0, G_OPTION_ARG_NONE, &start_in_background,
++	  N_("Start without opening a window and keep running in the background"), NULL },
+ 	{ "version", 'v', G_OPTION_FLAG_HIDDEN | G_OPTION_FLAG_NO_ARG,
+ 	  G_OPTION_ARG_CALLBACK, option_version_cb, NULL, NULL },
+ 	{ G_OPTION_REMAINING, 0, 0, G_OPTION_ARG_STRING_ARRAY,
+@@ -2074,6 +2127,9 @@ handle_options_idle_cb (gpointer user_data)
+ 	if (uris != NULL && *uris != NULL) {
+ 		if (e_shell_handle_uris (shell, uris, import_uris, view_uris) == 0)
+ 			g_application_quit (G_APPLICATION (shell));
++	} else if (start_in_background && !g_application_get_is_remote (G_APPLICATION (shell))) {
++		/* No window now; the next activation creates one. */
++		e_shell_set_keep_running (shell, TRUE);
+ 	} else {
+ 		e_shell_create_shell_window (shell, requested_view);
+ 	}
+@@ -2460,6 +2516,23 @@ e_shell_class_init (EShellClass *class)
+ 			G_PARAM_READABLE |
+ 			G_PARAM_STATIC_STRINGS);
+ 
++	/**
++	 * EShell:keep-running
++	 *
++	 * Whether closing the last shell window hides it and keeps the
++	 * application running, instead of quitting. Policy (e.g. a settings
++	 * key) is left to extensions; the shell only provides the hook.
++	 *
++	 * Since: 3.62
++	 **/
++	properties[PROP_KEEP_RUNNING] =
++		g_param_spec_boolean (
++			"keep-running", NULL, NULL,
++			FALSE,
++			G_PARAM_READWRITE |
++			G_PARAM_EXPLICIT_NOTIFY |
++			G_PARAM_STATIC_STRINGS);
++
+ 	g_object_class_install_properties (object_class, N_PROPS, properties);
+ 
+ 	/**
+@@ -3143,6 +3216,57 @@ e_shell_get_active_window (EShell *shell)
+ 	return GTK_WINDOW (list->data);
+ }
+ 
++/**
++ * e_shell_get_keep_running:
++ * @shell: an #EShell
++ *
++ * Returns: whether closing the last shell window keeps @shell running
++ *
++ * Since: 3.62
++ **/
++gboolean
++e_shell_get_keep_running (EShell *shell)
++{
++	g_return_val_if_fail (E_IS_SHELL (shell), FALSE);
++
++	return shell->priv->keep_running;
++}
++
++/**
++ * e_shell_set_keep_running:
++ * @shell: an #EShell
++ * @keep_running: whether to keep running after the last window closes
++ *
++ * While @keep_running is %TRUE the application holds itself, and closing
++ * the last shell window hides it instead of quitting. An explicit quit
++ * (menu, --quit, session end) still quits.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_set_keep_running (EShell *shell,
++                          gboolean keep_running)
++{
++	g_return_if_fail (E_IS_SHELL (shell));
++
++	keep_running = keep_running != FALSE;
++
++	if (shell->priv->keep_running == keep_running)
++		return;
++
++	shell->priv->keep_running = keep_running;
++
++	if (keep_running && !shell->priv->keep_running_held && !shell->priv->ready_to_quit) {
++		shell->priv->keep_running_held = TRUE;
++		g_application_hold (G_APPLICATION (shell));
++	} else if (!keep_running && shell->priv->keep_running_held) {
++		shell->priv->keep_running_held = FALSE;
++		g_application_release (G_APPLICATION (shell));
++	}
++
++	g_object_notify_by_pspec (G_OBJECT (shell), properties[PROP_KEEP_RUNNING]);
++}
++
+ /**
+  * e_shell_get_express_mode:
+  * @shell: an #EShell
+diff --git a/src/shell/e-shell.h b/src/shell/e-shell.h
+index b2bf31ada4ce0ccf4c10f0c8101023a430540105..1969a733ca21f1178dcb5833623c276e6adfbbc0 100644
+--- a/src/shell/e-shell.h
++++ b/src/shell/e-shell.h
+@@ -119,6 +119,9 @@ void		e_shell_submit_alert		(EShell *shell,
+ 						 EAlert *alert);
+ GtkWindow *     e_shell_get_active_window	(EShell *shell);
+ gboolean	e_shell_get_express_mode	(EShell *shell);
++gboolean	e_shell_get_keep_running	(EShell *shell);
++void		e_shell_set_keep_running	(EShell *shell,
++						 gboolean keep_running);
+ const gchar *	e_shell_get_module_directory	(EShell *shell);
+ gboolean	e_shell_get_network_available	(EShell *shell);
+ void		e_shell_set_network_available	(EShell *shell,

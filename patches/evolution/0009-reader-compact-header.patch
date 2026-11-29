@@ -1,0 +1,350 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:40:00 -0500
+Subject: [PATCH] mail: compact reader header above the message preview
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add a GTK header above the preview: the subject on the first line, then
+"Sender · Date" on the second. It follows the shown message through
+EMailDisplay:part-list and hides when no message is shown. Both labels
+are selectable.
+
+To avoid showing the same facts twice, the formatter gains
+E_MAIL_FORMATTER_HEADER_FLAG_COMPACT (URI query headers_compact=1),
+which leaves out the one-line short headers. The expand button and the
+full headers are unchanged. EMailDisplay exposes it as
+e_mail_display_{get,set}_headers_compact().
+
+Both are driven by the new reader-compact-header key (default true).
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: PLAN.md §2 patch 9; DESIGN.md A5
+Patch-Name: reader-compact-header
+---
+ data/org.gnome.evolution.mail.gschema.xml.in |   5 +
+ src/em-format/e-mail-formatter-enums.h       |   3 +-
+ src/em-format/e-mail-formatter-headers.c     |   4 +-
+ src/mail/e-mail-display.c                    |  41 ++++++-
+ src/mail/e-mail-display.h                    |   5 +
+ src/mail/e-mail-paned-view.c                 | 121 +++++++++++++++++++
+ src/mail/e-mail-request.c                    |   4 +
+ 7 files changed, 180 insertions(+), 3 deletions(-)
+
+diff --git a/data/org.gnome.evolution.mail.gschema.xml.in b/data/org.gnome.evolution.mail.gschema.xml.in
+index 5a85261538a0934ca874236666b0dd736cc0b410..027725d7bb73c20d4bc3d9bea245050bb39fccb3 100644
+--- a/data/org.gnome.evolution.mail.gschema.xml.in
++++ b/data/org.gnome.evolution.mail.gschema.xml.in
+@@ -520,6 +520,11 @@
+       <_summary>Show mails in headers part of the message preview when name is available</_summary>
+       <_description>When set to false, the mail addresses which contain both the name and the email parts in headers like To/Cc/Bcc will be shown only with the name part, without the actual email, with the name made clickable.</_description>
+     </key>
++    <key name="reader-compact-header" type="b">
++      <default>true</default>
++      <_summary>Compact header above the message preview</_summary>
++      <_description>Show the subject, then sender and date, above the message preview, and leave the one-line short headers out of the message itself. The full headers stay available with the expand button.</_description>
++    </key>
+     <key name="paned-collapse-width" type="i">
+       <default>760</default>
+       <_summary>Width below which the side-by-side mail layout stacks</_summary>
+diff --git a/src/em-format/e-mail-formatter-enums.h b/src/em-format/e-mail-formatter-enums.h
+index 810353897f707b3bd38cc13e6607dfd1701a943c..6ed8fc14cd38e7ecacd8784ceb7d9c47d557ba84 100644
+--- a/src/em-format/e-mail-formatter-enums.h
++++ b/src/em-format/e-mail-formatter-enums.h
+@@ -30,7 +30,8 @@ typedef enum { /*< flags >*/
+ 	E_MAIL_FORMATTER_HEADER_FLAG_HIDDEN = 1 << 6,
+ 	E_MAIL_FORMATTER_HEADER_FLAG_NOLINKS = 1 << 7,
+ 	E_MAIL_FORMATTER_HEADER_FLAG_NOELIPSIZE = 1 << 8,
+-	E_MAIL_FORMATTER_HEADER_FLAG_NO_FORMATTING = 1 << 9
++	E_MAIL_FORMATTER_HEADER_FLAG_NO_FORMATTING = 1 << 9,
++	E_MAIL_FORMATTER_HEADER_FLAG_COMPACT = 1 << 10
+ } EMailFormatterHeaderFlags;
+ 
+ typedef enum {
+diff --git a/src/em-format/e-mail-formatter-headers.c b/src/em-format/e-mail-formatter-headers.c
+index 80fa4999ae7a595ddaf01ac988930c10f1ad4e49..4542574a574c1e6f1f71a2e16edea16a94979fc1 100644
+--- a/src/em-format/e-mail-formatter-headers.c
++++ b/src/em-format/e-mail-formatter-headers.c
+@@ -618,7 +618,9 @@ emfe_headers_format (EMailFormatterExtension *extension,
+ 
+ 	g_string_append (buffer, "<td>");
+ 
+-	if (is_collapsable)
++	/* In compact mode the application shows subject, sender and date
++	 * itself, so the one-line short headers would only repeat them. */
++	if (is_collapsable && !(context->flags & E_MAIL_FORMATTER_HEADER_FLAG_COMPACT))
+ 		format_short_headers (
+ 			formatter,
+ 			buffer, part,
+diff --git a/src/mail/e-mail-display.c b/src/mail/e-mail-display.c
+index 46fa70d8dc59fe8763d09f8ed7f072cab4036efc..1625a57193c8866ddde4d37bec39d88de037f781 100644
+--- a/src/mail/e-mail-display.c
++++ b/src/mail/e-mail-display.c
+@@ -64,6 +64,7 @@ struct _EMailDisplayPrivate {
+ 
+ 	gboolean headers_collapsable;
+ 	gboolean headers_collapsed;
++	gboolean headers_compact;
+ 	gboolean force_image_load;
+ 	gboolean has_secured_parts;
+ 	gboolean skip_insecure_parts;
+@@ -3450,6 +3451,39 @@ e_mail_display_set_headers_collapsed (EMailDisplay *display,
+ 	g_object_notify_by_pspec (G_OBJECT (display), properties[PROP_HEADERS_COLLAPSED]);
+ }
+ 
++/**
++ * e_mail_display_get_headers_compact:
++ * @display: an #EMailDisplay
++ *
++ * Returns: whether the in-page short headers are left out, because the
++ *    application shows subject, sender and date itself
++ *
++ * Since: 3.62
++ **/
++gboolean
++e_mail_display_get_headers_compact (EMailDisplay *display)
++{
++	g_return_val_if_fail (E_IS_MAIL_DISPLAY (display), FALSE);
++
++	return display->priv->headers_compact;
++}
++
++void
++e_mail_display_set_headers_compact (EMailDisplay *display,
++				    gboolean compact)
++{
++	g_return_if_fail (E_IS_MAIL_DISPLAY (display));
++
++	compact = compact != FALSE;
++
++	if (display->priv->headers_compact == compact)
++		return;
++
++	display->priv->headers_compact = compact;
++
++	e_mail_display_reload (display);
++}
++
+ void
+ e_mail_display_load (EMailDisplay *display,
+                      const gchar *msg_uri)
+@@ -3489,6 +3523,7 @@ e_mail_display_load (EMailDisplay *display,
+ 		"mode", G_TYPE_INT, display->priv->mode,
+ 		"headers_collapsable", G_TYPE_BOOLEAN, display->priv->headers_collapsable,
+ 		"headers_collapsed", G_TYPE_BOOLEAN, display->priv->headers_collapsed,
++		"headers_compact", G_TYPE_BOOLEAN, display->priv->headers_compact,
+ 		"formatter_default_charset", G_TYPE_STRING, default_charset,
+ 		"formatter_charset", G_TYPE_STRING, charset,
+ 		NULL);
+@@ -3505,7 +3540,7 @@ do_reload_display (EMailDisplay *display)
+ 	gchar *uri, *query;
+ 	GHashTable *table;
+ 	GUri *guri;
+-	gchar *mode, *collapsable, *collapsed;
++	gchar *mode, *collapsable, *collapsed, *compact;
+ 	const gchar *default_charset, *charset;
+ 
+ 	web_view = E_WEB_VIEW (display);
+@@ -3526,6 +3561,7 @@ do_reload_display (EMailDisplay *display)
+ 	mode = g_strdup_printf ("%d", display->priv->mode);
+ 	collapsable = g_strdup_printf ("%d", display->priv->headers_collapsable);
+ 	collapsed = g_strdup_printf ("%d", display->priv->headers_collapsed);
++	compact = g_strdup_printf ("%d", display->priv->headers_compact);
+ 	default_charset = e_mail_formatter_get_default_charset (display->priv->formatter);
+ 	charset = e_mail_formatter_get_charset (display->priv->formatter);
+ 
+@@ -3541,6 +3577,8 @@ do_reload_display (EMailDisplay *display)
+ 		table, g_strdup ("headers_collapsable"), collapsable);
+ 	g_hash_table_replace (
+ 		table, g_strdup ("headers_collapsed"), collapsed);
++	g_hash_table_replace (
++		table, g_strdup ("headers_compact"), compact);
+ 	g_hash_table_replace (
+ 		table, g_strdup ("formatter_default_charset"), (gpointer) default_charset);
+ 	g_hash_table_replace (
+@@ -3552,6 +3590,7 @@ do_reload_display (EMailDisplay *display)
+ 	g_free (mode);
+ 	g_free (collapsable);
+ 	g_free (collapsed);
++	g_free (compact);
+ 	g_hash_table_destroy (table);
+ 
+ 	e_util_change_uri_component (&guri, SOUP_URI_QUERY, query);
+diff --git a/src/mail/e-mail-display.h b/src/mail/e-mail-display.h
+index cc366bde2a7bb20027c807331fe26a43afedb667..b7e5ddd621c286ed4e05aed7c2b13745283d4c03 100644
+--- a/src/mail/e-mail-display.h
++++ b/src/mail/e-mail-display.h
+@@ -77,6 +77,11 @@ gboolean	e_mail_display_get_headers_collapsed
+ void		e_mail_display_set_headers_collapsed
+ 						(EMailDisplay *display,
+ 						 gboolean collapsed);
++gboolean	e_mail_display_get_headers_compact
++						(EMailDisplay *display);
++void		e_mail_display_set_headers_compact
++						(EMailDisplay *display,
++						 gboolean compact);
+ void		e_mail_display_load		(EMailDisplay *display,
+ 						 const gchar *msg_uri);
+ void		e_mail_display_reload		(EMailDisplay *display);
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index de2059c7016decd55cacde07d3559fb7bf02771e..02de1c9ff06b2cf53c93586e1ac6fd4b16a6b84b 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -28,6 +28,12 @@ struct _EMailPanedViewPrivate {
+ 	GtkWidget *preview_pane;
+ 	GtkWidget *preview_toolbar_box;
+ 
++	/* Compact reader header: subject, then sender and date. */
++	GtkWidget *reader_header;
++	GtkWidget *reader_subject;
++	GtkWidget *reader_meta;
++	gboolean compact_header;
++
+ 	EMailDisplay *display;
+ 	GalViewInstance *view_instance;
+ 
+@@ -413,6 +419,108 @@ mail_paned_view_size_allocate (GtkWidget *widget,
+ 		self->priv->responsive_idle_id = g_idle_add (mail_paned_view_responsive_idle_cb, self);
+ }
+ 
++static void
++mail_paned_view_update_reader_header (EMailPanedView *self)
++{
++	EMailPartList *part_list;
++	CamelMimeMessage *message = NULL;
++	gchar *meta = NULL;
++	const gchar *subject = NULL;
++
++	part_list = e_mail_display_get_part_list (self->priv->display);
++	if (self->priv->compact_header && part_list)
++		message = e_mail_part_list_get_message (part_list);
++
++	if (message) {
++		CamelInternetAddress *from;
++		const gchar *name = NULL, *address = NULL;
++		gchar *date_str;
++		time_t date;
++		gint offset = 0;
++
++		subject = camel_mime_message_get_subject (message);
++
++		from = camel_mime_message_get_from (message);
++		if (from)
++			camel_internet_address_get (from, 0, &name, &address);
++		if (!name || !*name)
++			name = address;
++
++		date = camel_mime_message_get_date (message, &offset);
++		date_str = date != CAMEL_MESSAGE_DATE_CURRENT ?
++			e_datetime_format_format ("mail", "header", DTFormatKindDateTime, date) : NULL;
++
++		if (name && date_str)
++			/* Translators: compact reader header, "Sender · Date" */
++			meta = g_strdup_printf (C_("reader-header", "%s · %s"), name, date_str);
++		else
++			meta = g_strdup (name ? name : date_str);
++
++		g_free (date_str);
++	}
++
++	gtk_label_set_text (GTK_LABEL (self->priv->reader_subject),
++		subject && *subject ? subject : (message ? _("(No Subject)") : ""));
++	gtk_label_set_text (GTK_LABEL (self->priv->reader_meta), meta ? meta : "");
++	gtk_widget_set_visible (self->priv->reader_header, message != NULL);
++
++	g_free (meta);
++}
++
++static void
++mail_paned_view_notify_part_list_cb (EMailDisplay *display,
++				     GParamSpec *param,
++				     EMailPanedView *self)
++{
++	mail_paned_view_update_reader_header (self);
++}
++
++static void
++mail_paned_view_compact_header_changed_cb (GSettings *settings,
++					   const gchar *key,
++					   EMailPanedView *self)
++{
++	self->priv->compact_header = g_settings_get_boolean (settings, key);
++
++	e_mail_display_set_headers_compact (self->priv->display, self->priv->compact_header);
++	mail_paned_view_update_reader_header (self);
++}
++
++static GtkWidget *
++mail_paned_view_create_reader_header (EMailPanedView *self)
++{
++	GtkWidget *box, *label;
++
++	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
++	gtk_widget_set_no_show_all (box, TRUE);
++	self->priv->reader_header = box;
++
++	label = gtk_label_new (NULL);
++	g_object_set (label,
++		"xalign", 0.0,
++		"wrap", TRUE,
++		"wrap-mode", PANGO_WRAP_WORD_CHAR,
++		"selectable", TRUE,
++		"can-focus", FALSE,
++		NULL);
++	gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
++	gtk_widget_show (label);
++	self->priv->reader_subject = label;
++
++	label = gtk_label_new (NULL);
++	g_object_set (label,
++		"xalign", 0.0,
++		"ellipsize", PANGO_ELLIPSIZE_END,
++		"selectable", TRUE,
++		"can-focus", FALSE,
++		NULL);
++	gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
++	gtk_widget_show (label);
++	self->priv->reader_meta = label;
++
++	return box;
++}
++
+ static void
+ mail_paned_view_restore_state_cb (EShellWindow *shell_window,
+                                   EShellView *shell_view,
+@@ -956,6 +1064,19 @@ mail_paned_view_constructed (GObject *object)
+ 	self->priv->preview_toolbar_box = g_object_ref_sink (gtk_box_new (GTK_ORIENTATION_VERTICAL, 0));
+ 	gtk_box_pack_start (GTK_BOX (container), GTK_WIDGET (self->priv->preview_toolbar_box), FALSE, FALSE, 0);
+ 
++	gtk_box_pack_start (GTK_BOX (container), mail_paned_view_create_reader_header (self), FALSE, FALSE, 0);
++
++	g_signal_connect_object (
++		self->priv->display, "notify::part-list",
++		G_CALLBACK (mail_paned_view_notify_part_list_cb), self, 0);
++
++	settings = e_util_ref_settings ("org.gnome.evolution.mail");
++	g_signal_connect_object (
++		settings, "changed::reader-compact-header",
++		G_CALLBACK (mail_paned_view_compact_header_changed_cb), self, 0);
++	mail_paned_view_compact_header_changed_cb (settings, "reader-compact-header", self);
++	g_object_unref (settings);
++
+ 	gtk_box_pack_start (GTK_BOX (container), widget, TRUE, TRUE, 0);
+ 
+ 	self->priv->preview_pane = g_object_ref (widget);
+diff --git a/src/mail/e-mail-request.c b/src/mail/e-mail-request.c
+index ed108fa18b05db240dc89fb08242fa290d9cb993..c790bce4488ca9f706fe3f8c868158cfc5be6bfd 100644
+--- a/src/mail/e-mail-request.c
++++ b/src/mail/e-mail-request.c
+@@ -140,6 +140,10 @@ mail_request_process_mail_sync (EContentRequest *request,
+ 	if (val != NULL && atoi (val) == 1)
+ 		context.flags |= E_MAIL_FORMATTER_HEADER_FLAG_COLLAPSABLE;
+ 
++	val = uri_query ? g_hash_table_lookup (uri_query, "headers_compact") : NULL;
++	if (val != NULL && atoi (val) == 1)
++		context.flags |= E_MAIL_FORMATTER_HEADER_FLAG_COMPACT;
++
+ 	val = uri_query ? g_hash_table_lookup (uri_query, "mode") : NULL;
+ 	if (val != NULL)
+ 		context.mode = atoi (val);

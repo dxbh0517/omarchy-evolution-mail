@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Rebase a patch series onto a new upstream release tarball.
+#
+# Builds a repo with the current pristine release (upstream/<old>) plus the
+# series, adds the new release as upstream/<new>, and runs
+# `git rebase --onto upstream/<new> upstream/<old>` so conflicts get a real
+# three-way merge. With --dry-run it only reports which patches still apply
+# cleanly and leaves lock.json and patches/ alone.
+#
+# Usage:
+#   scripts/dev/patches-rebase --url URL --sha256 SUM [--component C] [--dir DIR] [--dry-run]
+# After a clean rebase (no --dry-run) it re-exports patches/<C>/ from DIR;
+# update upstream/lock.json (url, sha256, git_tag, git_commit) yourself and
+# run make patches-check. On a conflict it stops in DIR: resolve, then
+# `git -C DIR rebase --continue` and scripts/dev/patches-export --dir DIR
+# (after bumping lock.json so the base tag matches).
+set -euo pipefail
+# shellcheck source=scripts/dev/patches-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/patches-lib.sh"
+
+component=evolution dir="" new_url="" new_sha="" dry=0
+while (($#)); do
+  case "$1" in
+    --component) component="${2:?}"; shift 2 ;;
+    --dir) dir="${2:?}"; shift 2 ;;
+    --url) new_url="${2:?}"; shift 2 ;;
+    --sha256) new_sha="${2:?}"; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) sed -n '3,19p' "$0"; exit 0 ;;
+    *) dxp_die "unknown argument: $1" ;;
+  esac
+done
+[[ -n "$new_url" && -n "$new_sha" ]] || dxp_die "--url and --sha256 are required"
+
+old_url="$(dxp_lock "$component" url)"
+old_sha="$(dxp_lock "$component" sha256)"
+old_version="$(dxp_version_of_url "$old_url")"
+new_version="$(dxp_version_of_url "$new_url")"
+[[ "$old_version" != "$new_version" ]] || dxp_die "already at $new_version"
+
+cleanup=""
+if [[ -z "$dir" ]]; then
+  if ((dry)); then
+    dir="$(mktemp -d)/$component"
+    cleanup="${dir%/*}"
+  else
+    dir="$DXP_CACHE/dev/$component-$new_version"
+  fi
+fi
+[[ -n "$cleanup" ]] && trap 'rm -rf -- "$cleanup"' EXIT
+
+old_tar="$(dxp_fetch "$old_url" "$old_sha")"
+new_tar="$(dxp_fetch "$new_url" "$new_sha")"
+
+dxp_pristine "$old_tar" "$old_version" "$dir"
+mapfile -t patches < <(dxp_series "$component")
+((${#patches[@]})) || { dxp_note "patches/$component/series is empty; nothing to rebase"; exit 0; }
+dxp_am "$dir" "${patches[@]}"
+git -C "$dir" branch -q series
+
+# The new release as a sibling of the old pristine commit.
+(
+  cd "$dir"
+  git checkout -q --orphan new-upstream
+  git rm -rq --cached . && git clean -fdxq
+  tar -xf "$new_tar" -C . --strip-components=1
+  git add -A
+  GIT_AUTHOR_DATE="@0 +0000" GIT_COMMITTER_DATE="@0 +0000" \
+    git commit -q --no-verify -m "${new_tar##*/} (pristine)"
+  git tag "upstream/$new_version"
+  git checkout -q series
+)
+
+if ((dry)); then
+  status=0
+  git -C "$dir" checkout -q --detach "upstream/$new_version"
+  for p in "${patches[@]}"; do
+    if git -C "$dir" -c core.abbrev=12 am -q -3 --keep-cr "$p" >/dev/null 2>&1; then
+      echo "clean    ${p##*/}"
+    else
+      git -C "$dir" am --abort >/dev/null 2>&1 || true
+      echo "CONFLICT ${p##*/} (later patches not tried)"
+      status=1
+      break
+    fi
+  done
+  exit "$status"
+fi
+
+if ! git -C "$dir" rebase -q --committer-date-is-author-date --onto "upstream/$new_version" "upstream/$old_version" series; then
+  dxp_note "conflict; resolve in $dir, then git rebase --continue"
+  exit 1
+fi
+
+dxp_note "rebased onto $new_version in $dir"
+dxp_note "next: update upstream/lock.json for $component to $new_version, then:"
+dxp_note "  scripts/dev/patches-export --component $component --dir $dir && make patches-check"

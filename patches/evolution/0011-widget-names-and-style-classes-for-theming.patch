@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:42:35 -0500
+Subject: [PATCH] Add widget names and .dx-* style classes for theming
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Give the widgets added or reshaped by the previous patches stable names
+and style classes, so a CSS theme can style them without matching on
+widget types or tree positions:
+
+  .dx-rail                 EShellSwitcher in rail mode
+  .dx-sidebar              mail shell side bar
+  .dx-message-list         message-list scrolled window
+  .dx-reader               preview area (attachment bar)
+  .dx-reader-header        compact reader header box, with
+  .dx-reader-subject       its subject label and
+  .dx-reader-meta          its sender and date label
+  .dx-remote-content-bar   blocked remote content popover
+  .dx-myday, .dx-myday-title  My Day column and its title
+
+Parts drawn without their own CSS node take their colour from a class
+on a saved style context:
+
+  .dx-sidebar-section, .dx-sidebar-count   folder tree cell renderers
+  .dx-row-secondary        date, attachment icon and preview line
+  .dx-unread-dot           unread margin (symbolic icon recoloured)
+  .dx-flag                 flag column (symbolic icon recoloured)
+
+For that, add e_utils_get_style_class_color(),
+e_cell_text_set_style_class() and e_cell_toggle_set_style_class(). Per-row
+colours (labels, follow-up) and the selection colour still take
+precedence over a class colour.
+
+The density classes and .dx-status-ok are set at run time by the
+extension that owns those settings; they need no hook here.
+
+Upstream-Status: Pending [the style-class helpers are generic]
+Covers: PLAN.md §2 patch 11; docs/DESIGN.md "Style hooks" (S4, c6ee22c)
+Patch-Name: widget-names-and-style-classes-for-theming
+---
+ src/e-util/e-cell-text.c                 | 27 +++++++++++++
+ src/e-util/e-cell-text.h                 |  2 +
+ src/e-util/e-cell-toggle.c               | 51 +++++++++++++++++++++++-
+ src/e-util/e-cell-toggle.h               |  2 +
+ src/e-util/e-misc-utils.c                | 36 +++++++++++++++++
+ src/e-util/e-misc-utils.h                |  4 ++
+ src/mail/e-mail-paned-view.c             |  9 +++++
+ src/mail/e-mail-remote-content-popover.c |  2 +
+ src/mail/em-folder-tree.c                | 20 ++++++++++
+ src/mail/message-list.c                  |  6 +++
+ src/modules/mail/e-mail-shell-content.c  |  2 +
+ src/modules/mail/e-mail-shell-sidebar.c  |  3 ++
+ src/shell/e-shell-switcher.c             |  6 +++
+ 13 files changed, 168 insertions(+), 2 deletions(-)
+
+diff --git a/src/e-util/e-cell-text.c b/src/e-util/e-cell-text.c
+index fe23613a6042ebbc12cdfa065c02d3af7fabfad1..97cfa61112adaabc4fa08c8d9bfc826b1e2790c4 100644
+--- a/src/e-util/e-cell-text.c
++++ b/src/e-util/e-cell-text.c
+@@ -793,6 +793,13 @@ ect_draw (ECellView *ecell_view,
+ 	selected = flags & E_CELL_SELECTED;
+ 
+ 	e_utils_get_theme_color (canvas, "theme_text_color,theme_fg_color", E_UTILS_DEFAULT_THEME_TEXT_COLOR, &fg_rgba);
++
++	/* A style class lets the theme colour this part (e.g. a preview line);
++	 * a per-row colour and the selection colour still win below. */
++	if (g_object_get_data (G_OBJECT (ect), "e-cell-text-style-class"))
++		e_utils_get_style_class_color (canvas, g_object_get_data (G_OBJECT (ect), "e-cell-text-style-class"),
++			GTK_STATE_FLAG_NORMAL, &fg_rgba);
++
+ 	gdk_cairo_set_source_rgba (cr, &fg_rgba);
+ 
+ 	if (ect->color_column != -1) {
+@@ -2078,6 +2085,26 @@ e_cell_text_init (ECellText *ect)
+  *
+  * Returns: an ECell object that can be used to render strings.
+  */
++/**
++ * e_cell_text_set_style_class:
++ * @cell: an #ECellText
++ * @style_class: (nullable): a CSS style class, or %NULL
++ *
++ * Draws unselected text in the colour the canvas would have with
++ * @style_class added, so a theme can style this part.
++ *
++ * Since: 3.62
++ **/
++void
++e_cell_text_set_style_class (ECellText *cell,
++			     const gchar *style_class)
++{
++	g_return_if_fail (E_IS_CELL_TEXT (cell));
++
++	g_object_set_data_full (G_OBJECT (cell), "e-cell-text-style-class",
++		g_strdup (style_class && *style_class ? style_class : NULL), g_free);
++}
++
+ ECell *
+ e_cell_text_new (const gchar *fontname,
+                  GtkJustification justify)
+diff --git a/src/e-util/e-cell-text.h b/src/e-util/e-cell-text.h
+index 5efe0495ffaa173bd3d3612ee42c1bce66c9df44..165a167aceede64b9d71f6ccac0a363b777ef7f7 100644
+--- a/src/e-util/e-cell-text.h
++++ b/src/e-util/e-cell-text.h
+@@ -113,6 +113,8 @@ ECell *		e_cell_text_new			(const gchar *fontname,
+ ECell *		e_cell_text_construct		(ECellText *cell,
+ 						 const gchar *fontname,
+ 						 GtkJustification justify);
++void		e_cell_text_set_style_class	(ECellText *cell,
++						 const gchar *style_class);
+ 
+ /* Gets the value from the model and converts it into a string. In ECellText
+  * itself, the value is assumed to be a gchar * and so needs no conversion.
+diff --git a/src/e-util/e-cell-toggle.c b/src/e-util/e-cell-toggle.c
+index 7f9d777c6ae41a579020a16f18bd0f1aeaf7b85a..d2a897e210c015d4c7c95faf14ed330c3e383a3e 100644
+--- a/src/e-util/e-cell-toggle.c
++++ b/src/e-util/e-cell-toggle.c
+@@ -14,6 +14,7 @@
+ #include "gal-a11y-e-cell-registry.h"
+ 
+ #include "e-cell-toggle.h"
++#include "e-misc-utils.h"
+ #include "e-table-item.h"
+ 
+ struct _ECellTogglePrivate {
+@@ -27,6 +28,10 @@ struct _ECellTogglePrivate {
+ 	gint height;
+ 
+ 	gint bg_color_column;
++
++	/* Symbolic icons are recoloured with this class's CSS colour. */
++	gchar *style_class;
++	GdkRGBA surface_rgba;
+ };
+ 
+ enum {
+@@ -70,6 +75,7 @@ cell_toggle_ensure_icons (ECellToggle *cell_toggle,
+ 	gint width, height, scale = 1;
+ 	gint max_height = 0;
+ 	guint ii;
++	GdkRGBA rgba = { 0, 0, 0, 1 };
+ 	GError *error = NULL;
+ 
+ 	eti = E_TABLE_ITEM (ecell_view->e_table_item_view);
+@@ -78,12 +84,19 @@ cell_toggle_ensure_icons (ECellToggle *cell_toggle,
+ 
+ 		style_context = gtk_widget_get_style_context (GTK_WIDGET (GNOME_CANVAS_ITEM (eti)->canvas));
+ 		scale = gtk_style_context_get_scale (style_context);
++
++		if (cell_toggle->priv->style_class)
++			e_utils_get_style_class_color (GTK_WIDGET (GNOME_CANVAS_ITEM (eti)->canvas),
++				cell_toggle->priv->style_class, GTK_STATE_FLAG_NORMAL, &rgba);
+ 	}
+ 
+ 	if (cell_toggle->priv->surfaces->len > 0 &&
+-	    cell_toggle->priv->surface_scale == scale)
++	    cell_toggle->priv->surface_scale == scale &&
++	    (!cell_toggle->priv->style_class || gdk_rgba_equal (&rgba, &cell_toggle->priv->surface_rgba)))
+ 		return;
+ 
++	cell_toggle->priv->surface_rgba = rgba;
++
+ 	g_ptr_array_set_size (cell_toggle->priv->surfaces, 0);
+ 
+ 	icon_theme = gtk_icon_theme_get_default ();
+@@ -95,9 +108,19 @@ cell_toggle_ensure_icons (ECellToggle *cell_toggle,
+ 		SurfaceData *sd;
+ 		gint unscaled_height;
+ 
+-		if (icon_name != NULL)
++		if (icon_name != NULL && cell_toggle->priv->style_class) {
++			GtkIconInfo *icon_info;
++
++			icon_info = gtk_icon_theme_lookup_icon_for_scale (
++				icon_theme, icon_name, height, scale, GTK_ICON_LOOKUP_FORCE_SIZE);
++			if (icon_info) {
++				pixbuf = gtk_icon_info_load_symbolic (icon_info, &rgba, NULL, NULL, NULL, NULL, &error);
++				g_object_unref (icon_info);
++			}
++		} else if (icon_name != NULL) {
+ 			pixbuf = gtk_icon_theme_load_icon_for_scale (
+ 				icon_theme, icon_name, height, scale, GTK_ICON_LOOKUP_FORCE_SIZE, &error);
++		}
+ 
+ 		if (error != NULL) {
+ 			g_warning ("%s", error->message);
+@@ -133,6 +156,7 @@ cell_toggle_dispose (GObject *object)
+ 	ECellToggle *self = E_CELL_TOGGLE (object);
+ 
+ 	g_clear_object (&self->priv->empty);
++	g_clear_pointer (&self->priv->style_class, g_free);
+ 
+ 	/* This frees all the elements. */
+ 	g_ptr_array_set_size (self->priv->surfaces, 0);
+@@ -619,3 +643,26 @@ e_cell_toggle_get_icon_description (ECellToggle *cell_toggle,
+ 
+ 	return cell_toggle->priv->icon_descriptions[n];
+ }
++
++/**
++ * e_cell_toggle_set_style_class:
++ * @cell_toggle: an #ECellToggle
++ * @style_class: (nullable): a CSS style class, or %NULL
++ *
++ * Loads symbolic icons recoloured with the CSS colour the canvas would have
++ * with @style_class added, so a theme can colour them (e.g. an unread dot).
++ *
++ * Since: 3.62
++ **/
++void
++e_cell_toggle_set_style_class (ECellToggle *cell_toggle,
++			       const gchar *style_class)
++{
++	g_return_if_fail (E_IS_CELL_TOGGLE (cell_toggle));
++
++	g_free (cell_toggle->priv->style_class);
++	cell_toggle->priv->style_class = g_strdup (style_class && *style_class ? style_class : NULL);
++
++	/* Reload on next use. */
++	g_ptr_array_set_size (cell_toggle->priv->surfaces, 0);
++}
+diff --git a/src/e-util/e-cell-toggle.h b/src/e-util/e-cell-toggle.h
+index 916b2efb6af292dcd5b9e8628d76b9d872cd2158..e011315bf23c9102a7989dbc8d6d20abb25fb619 100644
+--- a/src/e-util/e-cell-toggle.h
++++ b/src/e-util/e-cell-toggle.h
+@@ -63,6 +63,8 @@ void		e_cell_toggle_set_icon_descriptions	(ECellToggle *cell_toggle,
+ 
+ const gchar *	e_cell_toggle_get_icon_description	(ECellToggle *cell_toggle,
+ 							 gint n);
++void		e_cell_toggle_set_style_class	(ECellToggle *cell_toggle,
++						 const gchar *style_class);
+ G_END_DECLS
+ 
+ #endif /* E_CELL_TOGGLE_H */
+diff --git a/src/e-util/e-misc-utils.c b/src/e-util/e-misc-utils.c
+index a0dc70c0a5579d59209dabaf84071c13cf651c39..39a68db0d339928e5fba9a507f2a3c09e6775d15 100644
+--- a/src/e-util/e-misc-utils.c
++++ b/src/e-util/e-misc-utils.c
+@@ -1045,6 +1045,42 @@ e_rgba_to_value (const GdkRGBA *rgba)
+ 		(blue & 0xFFu)) & 0xffffffu);
+ }
+ 
++/**
++ * e_utils_get_style_class_color:
++ * @widget: a #GtkWidget
++ * @style_class: a CSS style class
++ * @state: a #GtkStateFlags
++ * @rgba: (out): return location for the colour
++ *
++ * Returns the CSS colour @widget would have with @style_class added and in
++ * @state. Lets parts drawn without their own CSS node (cell renderers,
++ * #ECell parts) follow a theme's rules for that class, e.g.
++ * ".dx-sidebar .dx-sidebar-count { color: ... }". Without a matching rule
++ * the result is the widget's own colour.
++ *
++ * Since: 3.62
++ **/
++void
++e_utils_get_style_class_color (GtkWidget *widget,
++			       const gchar *style_class,
++			       GtkStateFlags state,
++			       GdkRGBA *rgba)
++{
++	GtkStyleContext *style_context;
++
++	g_return_if_fail (GTK_IS_WIDGET (widget));
++	g_return_if_fail (rgba != NULL);
++
++	style_context = gtk_widget_get_style_context (widget);
++
++	gtk_style_context_save (style_context);
++	if (style_class && *style_class)
++		gtk_style_context_add_class (style_context, style_class);
++	gtk_style_context_set_state (style_context, state);
++	gtk_style_context_get_color (style_context, state, rgba);
++	gtk_style_context_restore (style_context);
++}
++
+ /**
+  * e_utils_get_theme_color:
+  * @widget: a #GtkWidget instance
+diff --git a/src/e-util/e-misc-utils.h b/src/e-util/e-misc-utils.h
+index b288da7b8d3e2e1db84270d8bec4f3b26caa3761..f88c13e3fdec6b4a078e9b9c2745a8c0ae485d46 100644
+--- a/src/e-util/e-misc-utils.h
++++ b/src/e-util/e-misc-utils.h
+@@ -80,6 +80,10 @@ gint		e_int_compare                   (gconstpointer x,
+ 
+ guint32		e_rgba_to_value			(const GdkRGBA *rgba);
+ 
++void		e_utils_get_style_class_color	(GtkWidget *widget,
++						 const gchar *style_class,
++						 GtkStateFlags state,
++						 GdkRGBA *rgba);
+ void		e_utils_get_theme_color		(GtkWidget *widget,
+ 						 const gchar *color_names,
+ 						 const gchar *fallback_color_ident,
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index 02de1c9ff06b2cf53c93586e1ac6fd4b16a6b84b..0df1f51afedecaa345a2e2fd2b06a63a006a25ef 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -493,6 +493,8 @@ mail_paned_view_create_reader_header (EMailPanedView *self)
+ 
+ 	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+ 	gtk_widget_set_no_show_all (box, TRUE);
++	gtk_widget_set_name (box, "dx-reader-header");
++	gtk_style_context_add_class (gtk_widget_get_style_context (box), "dx-reader-header");
+ 	self->priv->reader_header = box;
+ 
+ 	label = gtk_label_new (NULL);
+@@ -503,6 +505,7 @@ mail_paned_view_create_reader_header (EMailPanedView *self)
+ 		"selectable", TRUE,
+ 		"can-focus", FALSE,
+ 		NULL);
++	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-subject");
+ 	gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
+ 	gtk_widget_show (label);
+ 	self->priv->reader_subject = label;
+@@ -514,6 +517,7 @@ mail_paned_view_create_reader_header (EMailPanedView *self)
+ 		"selectable", TRUE,
+ 		"can-focus", FALSE,
+ 		NULL);
++	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-meta");
+ 	gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
+ 	gtk_widget_show (label);
+ 	self->priv->reader_meta = label;
+@@ -1030,6 +1034,8 @@ mail_paned_view_constructed (GObject *object)
+ 		GTK_SCROLLED_WINDOW (widget),
+ 		GTK_POLICY_NEVER, GTK_POLICY_ALWAYS);
+ 	gtk_paned_pack1 (GTK_PANED (container), widget, TRUE, FALSE);
++	gtk_widget_set_name (widget, "dx-message-list");
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-message-list");
+ 	self->priv->scrolled_window = g_object_ref (widget);
+ 	gtk_widget_show (widget);
+ 
+@@ -1056,6 +1062,9 @@ mail_paned_view_constructed (GObject *object)
+ 		widget, "visible",
+ 		G_BINDING_SYNC_CREATE);
+ 
++	gtk_widget_set_name (widget, "dx-reader");
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-reader");
++
+ 	container = e_attachment_bar_get_content_area (E_ATTACHMENT_BAR (widget));
+ 	widget = e_preview_pane_new (E_WEB_VIEW (self->priv->display));
+ 
+diff --git a/src/mail/e-mail-remote-content-popover.c b/src/mail/e-mail-remote-content-popover.c
+index 902d3af25ad3fa7dfdf96a72782a5835ec110144..c0c8a28efef10e564a739dcac5f5e30862f72c92 100644
+--- a/src/mail/e-mail-remote-content-popover.c
++++ b/src/mail/e-mail-remote-content-popover.c
+@@ -438,6 +438,8 @@ e_mail_remote_content_popover_run (EMailReader *reader,
+ 	g_return_if_fail (position != NULL);
+ 
+ 	popover = GTK_POPOVER (gtk_popover_new (relative_to));
++	gtk_widget_set_name (GTK_WIDGET (popover), "dx-remote-content-bar");
++	gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (popover)), "dx-remote-content-bar");
+ 
+ 	gtk_popover_set_position (popover, GTK_POS_BOTTOM);
+ 	gtk_popover_set_pointing_to (popover, position);
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index cb6b4a66d8f6cfabe3fb41eff130c0699df27bcf..61ca164a8ddc65244bc7cd251d301f508725265e 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -851,6 +851,16 @@ folder_tree_render_display_name (GtkTreeViewColumn *column,
+ 		"scale", self->priv->sectioned && is_store ? PANGO_SCALE_SMALL : 1.0,
+ 		NULL);
+ 
++	/* Section titles take their colour from ".dx-sidebar-section";
++	 * selected rows keep the selection colour. */
++	if (self->priv->sectioned && is_store &&
++	    !gtk_tree_selection_iter_is_selected (gtk_tree_view_get_selection (GTK_TREE_VIEW (self)), iter)) {
++		GdkRGBA rgba;
++
++		e_utils_get_style_class_color (GTK_WIDGET (self), "dx-sidebar-section", GTK_STATE_FLAG_NORMAL, &rgba);
++		g_object_set (renderer, "foreground-rgba", &rgba, NULL);
++	}
++
+ 	if (self->priv->new_message_text_color && unread > unread_last_sel && !is_draft &&
+ 	    (folder_flags & CAMEL_FOLDER_VIRTUAL) == 0 &&
+ 	    (!is_store || !is_expanded) &&
+@@ -931,6 +941,16 @@ folder_tree_render_unread_count (GtkTreeViewColumn *column,
+ 
+ 	g_object_set (renderer, "text", text, "visible", text != NULL, NULL);
+ 
++	if (text) {
++		GdkRGBA rgba;
++		gboolean selected;
++
++		selected = gtk_tree_selection_iter_is_selected (gtk_tree_view_get_selection (GTK_TREE_VIEW (self)), iter);
++		e_utils_get_style_class_color (GTK_WIDGET (self), "dx-sidebar-count",
++			selected ? GTK_STATE_FLAG_SELECTED : GTK_STATE_FLAG_NORMAL, &rgba);
++		g_object_set (renderer, "foreground-rgba", &rgba, NULL);
++	}
++
+ 	g_free (text);
+ }
+ 
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 5b81a61167cd5c11fc2c6432176c3d12e9f0deaf..3df61a3353a1e9366f0644d850149cfe02d3c608 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -2328,6 +2328,11 @@ create_three_line_composite_cell (gint col)
+ 	 * and later styling can reach every text part. */
+ 	g_object_set_data (G_OBJECT (cell_vbox), "cell_date", cell_date);
+ 	g_object_set_data (G_OBJECT (cell_vbox), "cell_from", cell_from);
++	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell_unread), "dx-unread-dot");
++	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell_attach), "dx-row-secondary");
++	e_cell_text_set_style_class (E_CELL_TEXT (cell_date), "dx-row-secondary");
++	e_cell_text_set_style_class (E_CELL_TEXT (cell_preview), "dx-row-secondary");
++
+ 	g_object_set_data (G_OBJECT (cell_vbox), "cell_subject", cell_subject);
+ 	g_object_set_data (G_OBJECT (cell_vbox), "cell_preview", cell_preview);
+ 	g_object_set_data (G_OBJECT (cell_vbox), "cell_unread", cell_unread);
+@@ -2469,6 +2474,7 @@ message_list_create_extras (GSettings *mail_settings)
+ 
+ 	cell = e_cell_toggle_new (
+ 		flagged_icons, G_N_ELEMENTS (flagged_icons));
++	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell), "dx-flag");
+ 	e_table_extras_add_cell (extras, "render_flagged", cell);
+ 	g_object_unref (cell);
+ 
+diff --git a/src/modules/mail/e-mail-shell-content.c b/src/modules/mail/e-mail-shell-content.c
+index c954282c04d08c13759049d0048273e28a9d5cf0..4227a6a4b5381cfea2cd268baad3a74ba0e5dd29 100644
+--- a/src/modules/mail/e-mail-shell-content.c
++++ b/src/modules/mail/e-mail-shell-content.c
+@@ -192,10 +192,12 @@ mail_shell_content_constructed (GObject *object)
+ 		 * appointments and tasks, at the far right of the window. */
+ 		column = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+ 		gtk_widget_set_name (column, "dx-myday");
++		gtk_style_context_add_class (gtk_widget_get_style_context (column), "dx-myday");
+ 		self->priv->my_day_column = column;
+ 
+ 		title = gtk_label_new (_("My Day"));
+ 		gtk_widget_set_name (title, "dx-myday-title");
++		gtk_style_context_add_class (gtk_widget_get_style_context (title), "dx-myday-title");
+ 		g_object_set (title,
+ 			"xalign", 0.0,
+ 			"margin-start", 12,
+diff --git a/src/modules/mail/e-mail-shell-sidebar.c b/src/modules/mail/e-mail-shell-sidebar.c
+index b8b3e0a0ea1466ea8e0c6d97291fea5baf349c56..2f5d410875a6c11b82901df0983c6a64d73a8305 100644
+--- a/src/modules/mail/e-mail-shell-sidebar.c
++++ b/src/modules/mail/e-mail-shell-sidebar.c
+@@ -210,6 +210,9 @@ mail_shell_sidebar_constructed (GObject *object)
+ 
+ 	container = GTK_WIDGET (object);
+ 
++	gtk_widget_set_name (container, "dx-sidebar");
++	gtk_style_context_add_class (gtk_widget_get_style_context (container), "dx-sidebar");
++
+ 	widget = gtk_scrolled_window_new (NULL, NULL);
+ 	gtk_scrolled_window_set_policy (
+ 		GTK_SCROLLED_WINDOW (widget),
+diff --git a/src/shell/e-shell-switcher.c b/src/shell/e-shell-switcher.c
+index a0315514bdd410bcb57c688248eef422583971f8..1515b9fc4f488cb77d75cc89ebfc0bc24d487630 100644
+--- a/src/shell/e-shell-switcher.c
++++ b/src/shell/e-shell-switcher.c
+@@ -651,6 +651,7 @@ e_shell_switcher_init (EShellSwitcher *switcher)
+ 	switcher->priv = e_shell_switcher_get_instance_private (switcher);
+ 
+ 	gtk_widget_set_has_window (GTK_WIDGET (switcher), FALSE);
++	gtk_widget_set_name (GTK_WIDGET (switcher), "dx-shell-switcher");
+ 
+ 	e_extensible_load_extensions (E_EXTENSIBLE (switcher));
+ }
+@@ -981,6 +982,11 @@ e_shell_switcher_set_rail (EShellSwitcher *switcher,
+ 
+ 	switcher->priv->rail = rail;
+ 
++	if (rail)
++		gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (switcher)), "dx-rail");
++	else
++		gtk_style_context_remove_class (gtk_widget_get_style_context (GTK_WIDGET (switcher)), "dx-rail");
++
+ 	g_list_foreach (
+ 		switcher->priv->proxies,
+ 		(GFunc) gtk_tool_item_toolbar_reconfigured, NULL);

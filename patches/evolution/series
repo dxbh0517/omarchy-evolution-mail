@@ -1,0 +1,13 @@
+# Applied in order with git apply --index onto the pristine
+# evolution-3.62.2 tarball pinned in upstream/lock.json.
+0001-shell-derive-prgname-from-application-id.patch
+0002-shell-keep-running-on-close-property-and-background-flag.patch
+0003-mail-folder-uri-select-uid.patch
+0004-mail-unified-all-inboxes-all-sent.patch
+0005-mail-sidebar-sections-and-icon-rail.patch
+0006-message-list-three-line-rows-unread-margin.patch
+0007-mail-paned-view-responsive-collapse.patch
+0008-mail-display-allow-domain-action.patch
+0009-reader-compact-header.patch
+0010-mail-view-my-day-column.patch
+0011-widget-names-and-style-classes-for-theming.patch

@@ -1,0 +1,324 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:38:23 -0500
+Subject: [PATCH] mail: "Always load from <domain>" and subdomain matching for
+ remote content
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Allowing a site for remote content matched only that exact host, so mail
+that loads images from cdn1.example.com, img.example.com and so on
+needed one click per host.
+
+- e_mail_remote_content_has_site() now also matches parent domains of
+  the host, down to two labels: an allowed "example.com" covers
+  "cdn.example.com", a bare top-level domain never matches. Adding or
+  removing a site flushes the per-host cache so the change applies at
+  once.
+- e_mail_remote_content_dup_site_domain() maps a host to its registrable
+  domain with the public suffix list (soup_tld_get_base_domain), and
+  e_mail_remote_content_set_domain_func() lets an extension replace that
+  mapping.
+- The blocked-content popover offers "Always load from <domain>" as a
+  suggested action when one domain was blocked, and lists every blocked
+  domain in the options menu otherwise. The button is named
+  dx-allow-domain-button.
+
+Upstream-Status: Pending
+Covers: PLAN.md §2 patch 8, §8.H (suffix/registrable-domain matching in v1); CONTRACT debug AllowSite/IsSiteAllowed use these calls
+Patch-Name: mail-display-allow-domain-action
+---
+ src/mail/e-mail-remote-content-popover.c | 105 ++++++++++++++++++++++-
+ src/mail/e-mail-remote-content.c         |  75 ++++++++++++++++
+ src/mail/e-mail-remote-content.h         |   7 ++
+ 3 files changed, 184 insertions(+), 3 deletions(-)
+
+diff --git a/src/mail/e-mail-remote-content-popover.c b/src/mail/e-mail-remote-content-popover.c
+index f997ab93d0d2894ed087c4070b927b1e06249ce7..902d3af25ad3fa7dfdf96a72782a5835ec110144 100644
+--- a/src/mail/e-mail-remote-content-popover.c
++++ b/src/mail/e-mail-remote-content-popover.c
+@@ -246,6 +246,22 @@ show_remote_content_popup (EMailReader *reader,
+ 	g_list_free_full (mails, g_free);
+ 	g_list_free_full (sites, g_free);
+ 
++	sites = get_skipped_site_domains (mail_display);
++	for (link = sites; link; link = g_list_next (link)) {
++		gchar *label;
++
++		if (!popup_menu)
++			popup_menu = gtk_menu_new ();
++
++		label = g_strdup_printf (_("Always load from %s and its subdomains"), (const gchar *) link->data);
++
++		add_remote_content_menu_item (reader, popup_menu, label, FALSE, link->data);
++
++		g_free (label);
++	}
++
++	g_list_free_full (sites, g_free);
++
+ 	if (popup_menu) {
+ 		GtkWidget *box = gtk_widget_get_parent (GTK_WIDGET (toggle_button));
+ 		GtkWidget *item;
+@@ -296,12 +312,95 @@ options_remote_content_button_press_cb (GtkToggleButton *toggle_button,
+ 	return FALSE;
+ }
+ 
++/* Returns the registrable domains of the blocked sites, sorted. */
++static GList *
++get_skipped_site_domains (EMailDisplay *mail_display)
++{
++	GHashTable *domains;
++	GList *sites, *link, *result;
++
++	domains = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++	sites = e_mail_display_get_skipped_remote_content_sites (mail_display);
++
++	for (link = sites; link; link = g_list_next (link)) {
++		gchar *domain = e_mail_remote_content_dup_site_domain (link->data);
++
++		if (domain && *domain)
++			g_hash_table_add (domains, domain);
++		else
++			g_free (domain);
++	}
++
++	g_list_free_full (sites, g_free);
++
++	result = g_hash_table_get_keys (domains);
++	g_hash_table_steal_all (domains);
++	g_hash_table_unref (domains);
++
++	return g_list_sort (result, (GCompareFunc) g_strcmp0);
++}
++
++static void
++allow_domain_clicked_cb (GtkButton *button,
++			 EMailReader *reader)
++{
++	EMailDisplay *mail_display;
++	EMailRemoteContent *remote_content;
++	const gchar *domain;
++
++	g_return_if_fail (E_IS_MAIL_READER (reader));
++
++	domain = g_object_get_data (G_OBJECT (button), REMOTE_CONTENT_KEY_VALUE);
++	mail_display = e_mail_reader_get_mail_display (reader);
++
++	if (!domain || !*domain || !mail_display) {
++		destroy_remote_content_popover (reader);
++		return;
++	}
++
++	remote_content = e_mail_display_ref_remote_content (mail_display);
++	if (remote_content) {
++		/* Subdomains match through e_mail_remote_content_has_site(). */
++		e_mail_remote_content_add_site (remote_content, domain);
++		g_object_unref (remote_content);
++	}
++
++	/* Destroys the popover, and the button with it. */
++	destroy_remote_content_popover (reader);
++
++	e_mail_display_reload (mail_display);
++}
++
+ static GtkWidget *
+ create_remote_content_alert_button (EMailReader *reader)
+ {
+-	GtkWidget *box, *button, *arrow;
++	GtkWidget *outer, *box, *button, *arrow;
++	GList *domains;
++
++	outer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++
++	/* One blocked domain: offer it directly. Several: they are listed
++	 * in the menu under the arrow. */
++	domains = get_skipped_site_domains (e_mail_reader_get_mail_display (reader));
++	if (domains && !domains->next) {
++		gchar *label;
++
++		label = g_strdup_printf (_("Always load from %s"), (const gchar *) domains->data);
++		button = gtk_button_new_with_label (label);
++		gtk_widget_set_name (button, "dx-allow-domain-button");
++		gtk_style_context_add_class (gtk_widget_get_style_context (button), "suggested-action");
++		g_object_set_data_full (G_OBJECT (button), REMOTE_CONTENT_KEY_VALUE, g_strdup (domains->data), g_free);
++		gtk_box_pack_start (GTK_BOX (outer), button, FALSE, FALSE, 0);
++
++		g_signal_connect (button, "clicked",
++			G_CALLBACK (allow_domain_clicked_cb), reader);
++
++		g_free (label);
++	}
++	g_list_free_full (domains, g_free);
+ 
+ 	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++	gtk_box_pack_start (GTK_BOX (outer), box, FALSE, FALSE, 0);
+ 
+ 	gtk_style_context_add_class (gtk_widget_get_style_context (box), "linked");
+ 
+@@ -320,9 +419,9 @@ create_remote_content_alert_button (EMailReader *reader)
+ 	arrow = gtk_image_new_from_icon_name ("pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
+ 	gtk_container_add (GTK_CONTAINER (button), arrow);
+ 
+-	gtk_widget_show_all (box);
++	gtk_widget_show_all (outer);
+ 
+-	return box;
++	return outer;
+ }
+ 
+ void
+diff --git a/src/mail/e-mail-remote-content.c b/src/mail/e-mail-remote-content.c
+index 9181cb6b157fc5b1ad7177da1b423bdcf7506265..b6d770828db836f757737719ece49b1cad6c7145 100644
+--- a/src/mail/e-mail-remote-content.c
++++ b/src/mail/e-mail-remote-content.c
+@@ -9,6 +9,7 @@
+ #include <string.h>
+ 
+ #include <camel/camel.h>
++#include <libsoup/soup.h>
+ #include <sqlite3.h>
+ 
+ #include "e-mail-remote-content.h"
+@@ -483,6 +484,21 @@ e_mail_remote_content_new (const gchar *config_filename)
+ 	return content;
+ }
+ 
++/* Cached per-host results go stale when a parent domain is added or
++ * removed, because has_site() matches subdomains. */
++static void
++e_mail_remote_content_clear_recent_sites (EMailRemoteContent *content)
++{
++	gint ii;
++
++	g_mutex_lock (&content->priv->recent_lock);
++
++	for (ii = 0; ii < RECENT_CACHE_SIZE; ii++)
++		g_clear_pointer (&content->priv->recent_sites[ii].value, g_free);
++
++	g_mutex_unlock (&content->priv->recent_lock);
++}
++
+ void
+ e_mail_remote_content_add_site (EMailRemoteContent *content,
+ 				const gchar *site)
+@@ -490,6 +506,7 @@ e_mail_remote_content_add_site (EMailRemoteContent *content,
+ 	g_return_if_fail (E_IS_MAIL_REMOTE_CONTENT (content));
+ 	g_return_if_fail (site != NULL);
+ 
++	e_mail_remote_content_clear_recent_sites (content);
+ 	e_mail_remote_content_add (content, "sites", site, content->priv->recent_sites, &content->priv->recent_last_sites);
+ }
+ 
+@@ -500,19 +517,28 @@ e_mail_remote_content_remove_site (EMailRemoteContent *content,
+ 	g_return_if_fail (E_IS_MAIL_REMOTE_CONTENT (content));
+ 	g_return_if_fail (site != NULL);
+ 
++	e_mail_remote_content_clear_recent_sites (content);
+ 	e_mail_remote_content_remove (content, "sites", site, content->priv->recent_sites, &content->priv->recent_last_sites);
+ }
+ 
++/* An allowed site also allows its subdomains: "example.com" covers
++ * "cdn.example.com". Parent suffixes are checked down to two labels,
++ * never a bare top-level domain. */
+ gboolean
+ e_mail_remote_content_has_site (EMailRemoteContent *content,
+ 				const gchar *site)
+ {
+ 	GSList *values = NULL;
++	const gchar *dot;
+ 	gboolean result;
+ 
+ 	g_return_val_if_fail (E_IS_MAIL_REMOTE_CONTENT (content), FALSE);
+ 	g_return_val_if_fail (site != NULL, FALSE);
+ 
++	for (dot = strchr (site, '.'); dot && strchr (dot + 1, '.'); dot = strchr (dot + 1, '.'))
++		values = g_slist_prepend (values, (gpointer) (dot + 1));
++
++	/* The exact host goes first; it is the recent-cache key. */
+ 	values = g_slist_prepend (values, (gpointer) site);
+ 
+ 	result = e_mail_remote_content_has (content, "sites", values, content->priv->recent_sites, &content->priv->recent_last_sites);
+@@ -522,6 +548,55 @@ e_mail_remote_content_has_site (EMailRemoteContent *content,
+ 	return result;
+ }
+ 
++static EMailRemoteContentDomainFunc site_domain_func = NULL;
++
++/**
++ * e_mail_remote_content_set_domain_func:
++ * @func: (nullable): a function returning the domain to allow for a host
++ *
++ * Lets an extension replace how e_mail_remote_content_dup_site_domain()
++ * maps a host to the domain offered by "Always load from ‹domain›".
++ * Pass %NULL to restore the default.
++ *
++ * Since: 3.62
++ **/
++void
++e_mail_remote_content_set_domain_func (EMailRemoteContentDomainFunc func)
++{
++	site_domain_func = func;
++}
++
++/**
++ * e_mail_remote_content_dup_site_domain:
++ * @host: a host name
++ *
++ * Returns the registrable domain of @host ("cdn.example.co.uk" →
++ * "example.co.uk"), using the public suffix list. IP addresses and hosts
++ * without a registrable domain are returned as they are.
++ *
++ * Returns: (transfer full) (nullable): a newly allocated domain, or %NULL
++ *
++ * Since: 3.62
++ **/
++gchar *
++e_mail_remote_content_dup_site_domain (const gchar *host)
++{
++	const gchar *base;
++
++	if (!host || !*host)
++		return NULL;
++
++	if (site_domain_func)
++		return site_domain_func (host);
++
++	if (g_hostname_is_ip_address (host))
++		return g_ascii_strdown (host, -1);
++
++	base = soup_tld_get_base_domain (host, NULL);
++
++	return g_ascii_strdown (base ? base : host, -1);
++}
++
+ /* Free the result with g_slist_free_full (values, g_free); */
+ GSList *
+ e_mail_remote_content_get_sites (EMailRemoteContent *content)
+diff --git a/src/mail/e-mail-remote-content.h b/src/mail/e-mail-remote-content.h
+index 80bd7d787b0d3738dbb9fb1d9e2d26628d604062..edece9dd96d8ac0001a3fde224db7415843664b0 100644
+--- a/src/mail/e-mail-remote-content.h
++++ b/src/mail/e-mail-remote-content.h
+@@ -42,6 +42,9 @@ struct _EMailRemoteContentClass {
+ 	GObjectClass parent_class;
+ };
+ 
++/* Returns a newly allocated domain for @host, or NULL. */
++typedef gchar *	(*EMailRemoteContentDomainFunc)	(const gchar *host);
++
+ GType		e_mail_remote_content_get_type	(void) G_GNUC_CONST;
+ EMailRemoteContent *
+ 		e_mail_remote_content_new	(const gchar *config_filename);
+@@ -53,6 +56,10 @@ void		e_mail_remote_content_remove_site
+ gboolean	e_mail_remote_content_has_site	(EMailRemoteContent *content,
+ 						 const gchar *site);
+ GSList *	e_mail_remote_content_get_sites	(EMailRemoteContent *content);
++void		e_mail_remote_content_set_domain_func
++						(EMailRemoteContentDomainFunc func);
++gchar *		e_mail_remote_content_dup_site_domain
++						(const gchar *host);
+ void		e_mail_remote_content_add_mail	(EMailRemoteContent *content,
+ 						 const gchar *mail);
+ void		e_mail_remote_content_remove_mail

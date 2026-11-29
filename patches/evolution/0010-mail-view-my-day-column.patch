@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:40:32 -0500
+Subject: [PATCH] mail: show the To Do Bar as a My Day column
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add the to-do-bar-my-day key (default true). When it is set, the mail
+view's To Do Bar sits in a column titled "My Day" (named dx-myday, its
+title dx-myday-title) at the far right, and lists today only. The user's
+to-do-bar-show-n-days value is ignored while My Day is on, not
+overwritten. The "Show To Do Bar" action hides and shows the whole
+column, and the column keeps the stock To Do Bar width settings.
+
+The key is read when the mail view is built, like the other layout
+keys, so a change applies to new windows.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: PLAN.md §2 patch 10 (To Do Bar placement and styling); PLAN.md §8.I myday_local_cal
+Patch-Name: mail-view-my-day-column
+---
+ data/org.gnome.evolution.mail.gschema.xml.in |  5 ++
+ src/modules/mail/e-mail-shell-content.c      | 58 +++++++++++++++++---
+ 2 files changed, 55 insertions(+), 8 deletions(-)
+
+diff --git a/data/org.gnome.evolution.mail.gschema.xml.in b/data/org.gnome.evolution.mail.gschema.xml.in
+index 027725d7bb73c20d4bc3d9bea245050bb39fccb3..a6349805f10319a41a2b4997c6aeda0a90d9614d 100644
+--- a/data/org.gnome.evolution.mail.gschema.xml.in
++++ b/data/org.gnome.evolution.mail.gschema.xml.in
+@@ -886,6 +886,11 @@
+       <_summary>Whether the To Do bar should show also tasks without Due date</_summary>
+       <_description>Stores whether the To Do bar should show also tasks without Due date.</_description>
+     </key>
++    <key name="to-do-bar-my-day" type="b">
++      <default>true</default>
++      <_summary>Show the To Do bar as a My Day column</_summary>
++      <_description>When set, the To Do bar in the mail view has a “My Day” title and lists today only. to-do-bar-show-n-days is then ignored but kept. Change of this requires restart of the application.</_description>
++    </key>
+     <key name="to-do-bar-show-n-days" type="u">
+       <default>8</default>
+       <_summary>How many days to show in the To Do bar</_summary>
+diff --git a/src/modules/mail/e-mail-shell-content.c b/src/modules/mail/e-mail-shell-content.c
+index f277beb747c00d7ece8d0d7802131c66962cba7e..c954282c04d08c13759049d0048273e28a9d5cf0 100644
+--- a/src/modules/mail/e-mail-shell-content.c
++++ b/src/modules/mail/e-mail-shell-content.c
+@@ -25,6 +25,8 @@
+ struct _EMailShellContentPrivate {
+ 	EMailView *mail_view;
+ 	GtkWidget *to_do_pane; /* not referenced */
++	GtkWidget *my_day_column; /* not referenced; NULL unless My Day */
++	GtkWidget *my_day_title; /* not referenced */
+ };
+ 
+ enum {
+@@ -178,13 +180,48 @@ mail_shell_content_constructed (GObject *object)
+ 		mail_shell_content_transform_num_attachments_to_visible_boolean_with_settings,
+ 		NULL, NULL, NULL);
+ 
+-	widget = e_to_do_pane_new (shell_view);
+-	gtk_paned_pack2 (paned, widget, FALSE, FALSE);
+-	gtk_widget_show (widget);
++	settings = e_util_ref_settings ("org.gnome.evolution.mail");
+ 
++	widget = e_to_do_pane_new (shell_view);
+ 	self->priv->to_do_pane = widget;
+ 
+-	settings = e_util_ref_settings ("org.gnome.evolution.mail");
++	if (g_settings_get_boolean (settings, "to-do-bar-my-day")) {
++		GtkWidget *column, *title;
++
++		/* My Day: the To Do Bar as a titled column of today's
++		 * appointments and tasks, at the far right of the window. */
++		column = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++		gtk_widget_set_name (column, "dx-myday");
++		self->priv->my_day_column = column;
++
++		title = gtk_label_new (_("My Day"));
++		gtk_widget_set_name (title, "dx-myday-title");
++		g_object_set (title,
++			"xalign", 0.0,
++			"margin-start", 12,
++			"margin-end", 12,
++			"margin-top", 10,
++			"margin-bottom", 6,
++			NULL);
++		gtk_box_pack_start (GTK_BOX (column), title, FALSE, FALSE, 0);
++		gtk_widget_show (title);
++		self->priv->my_day_title = title;
++
++		gtk_box_pack_start (GTK_BOX (column), widget, TRUE, TRUE, 0);
++		gtk_widget_show (widget);
++
++		/* The "Show To Do Bar" action toggles the pane; take the
++		 * column with it. */
++		e_binding_bind_property (
++			widget, "visible",
++			column, "visible",
++			G_BINDING_SYNC_CREATE);
++
++		gtk_paned_pack2 (paned, column, FALSE, FALSE);
++	} else {
++		gtk_paned_pack2 (paned, widget, FALSE, FALSE);
++		gtk_widget_show (widget);
++	}
+ 
+ 	if (e_shell_window_is_main_instance (e_shell_view_get_shell_window (shell_view))) {
+ 		g_settings_bind_with_mapping (
+@@ -214,10 +251,15 @@ mail_shell_content_constructed (GObject *object)
+ 		self->priv->to_do_pane, "show-no-duedate-tasks",
+ 		G_SETTINGS_BIND_DEFAULT);
+ 
+-	g_settings_bind (
+-		settings, "to-do-bar-show-n-days",
+-		self->priv->to_do_pane, "show-n-days",
+-		G_SETTINGS_BIND_DEFAULT);
++	/* My Day shows today only and leaves the user's own
++	 * To Do Bar day count untouched. */
++	if (self->priv->my_day_column)
++		e_to_do_pane_set_show_n_days (E_TO_DO_PANE (self->priv->to_do_pane), 1);
++	else
++		g_settings_bind (
++			settings, "to-do-bar-show-n-days",
++			self->priv->to_do_pane, "show-n-days",
++			G_SETTINGS_BIND_DEFAULT);
+ 
+ 	g_settings_bind (
+ 		settings, "to-do-bar-time-in-smaller-font",
