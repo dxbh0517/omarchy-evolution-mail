@@ -1,0 +1,4 @@
+==> fetch evolution-data-server 3.62.2
+==> build evolution-data-server
+[12/480] Building C object src/libedataserver/CMakeFiles/edataserver.dir/e-source.c.o
+[240/480] Building C object src/camel/CMakeFiles/camel.dir/camel-folder.c.o
