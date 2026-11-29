@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: MIT
+#
+# Static checks and patch application on Arch Linux, where the plugin runs.
+# Every step calls a make target from make/*.mk, so a red step can be
+# reproduced locally with the same command. See docs/TESTING.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_QPA_PLATFORM: offscreen
+  QT_BIN: /usr/lib/qt6/bin
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    steps:
+      - name: Install packages
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git jq python python-gobject gtk3 qt6-base qt6-declarative \
+            curl xz cmake ninja
+          # shellcheck from the repos; make/s1.mk falls back to
+          # `uvx --from shellcheck-py shellcheck` when it is missing.
+          pacman -S --noconfirm --needed shellcheck \
+            || pacman -S --noconfirm --needed uv
+
+      - uses: actions/checkout@v4
+
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Validate manifest and lock
+        run: make ci-validate
+
+      - name: qmllint
+        run: make qmllint-ci
+
+      - name: shellcheck
+        run: make shellcheck-ci
+
+      - name: CSS themes
+        run: make test-css
+
+      - name: Shell tests
+        run: make test-shell
+
+      - name: QML tests (qmltestrunner)
+        run: make test-qml
+
+      - name: Submodule pin
+        run: make submodule-check
+
+      - name: Cache upstream tarballs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/dxbh-evolution-mail/src
+          key: upstream-${{ hashFiles('upstream/lock.json') }}
+
+      - name: Patches apply to pristine tarballs
+        run: make patches-check
+
+  module:
+    # Advisory until the module builds against a prefix at the lock version:
+    # Arch's packaged Evolution can be a point release behind upstream/lock.json.
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - name: Install packages
+        run: |
+          pacman -Syu --noconfirm --needed git cmake ninja pkgconf \
+            evolution evolution-data-server libcanberra libsoup3
+
+      - uses: actions/checkout@v4
+
+      - name: Compile modules/dxbh-omarchy
+        run: make module-compile

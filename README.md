@@ -14,7 +14,8 @@ at 3.62.2) into your home folder and adds:
 Nothing is installed into `/usr`. Packaged Evolution, if present, is left alone.
 
 > Status: early development. The bar widget is a placeholder until the
-> bootstrap and module land.
+> bootstrap and module land. There is no `preview.png` yet; it will be a real
+> bar and panel screenshot, added once the integrated build runs.
 
 ## Install
 
