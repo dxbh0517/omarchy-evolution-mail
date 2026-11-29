@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Theme checks for slice S4.
+
+Usage: python3 -I tests/css/run [data/themes]
+
+1. Shape: each theme file holds only comments and `@define-color dx_*` lines;
+   base.css holds no colour literals, gradients or images.
+2. Tokens: every theme defines exactly the token list in docs/DESIGN.md, and
+   base.css uses only tokens from that list.
+3. Parse: Gtk 3 CssProvider parses <theme>.css + base.css (and an accent
+   override) with zero errors. Skipped, with a note, when PyGObject or Gtk 3
+   is missing; the other checks still run.
+4. Contrast: WCAG 2.x AA for text pairs (4.5:1) and UI pairs (3:1), and the
+   default on-accent colour is whichever of black/white contrasts more.
+5. Icons: every SVG under data/icons is well-formed XML with a viewBox.
+
+Exit 0 when everything that could run passed, 1 on any failure.
+"""
+import pathlib
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+THEMES = {"daylight": "light", "nightfall": "dark", "graphite": "dark", "sandstone": "light"}
+
+TEXT_AA = 4.5
+UI_AA = 3.0
+
+# (foreground, background, minimum ratio, why)
+PAIRS = [
+    *[("dx_text", bg, TEXT_AA, "body text") for bg in (
+        "dx_window_bg", "dx_view_bg", "dx_sidebar_bg", "dx_rail_bg",
+        "dx_raised_bg", "dx_hover_bg", "dx_selected_bg")],
+    *[("dx_text_secondary", bg, TEXT_AA, "secondary text") for bg in (
+        "dx_window_bg", "dx_view_bg", "dx_sidebar_bg", "dx_rail_bg",
+        "dx_raised_bg", "dx_hover_bg", "dx_selected_bg")],
+    ("dx_selected_fg", "dx_selected_bg", TEXT_AA, "selected row"),
+    ("dx_on_accent", "dx_accent", TEXT_AA, "text on accent"),
+    ("dx_on_danger", "dx_danger", TEXT_AA, "text on danger"),
+    ("dx_tooltip_fg", "dx_tooltip_bg", TEXT_AA, "tooltip"),
+    ("dx_link", "dx_view_bg", TEXT_AA, "link"),
+    ("dx_danger", "dx_view_bg", TEXT_AA, "error text"),
+    ("dx_warning", "dx_raised_bg", TEXT_AA, "warning infobar"),
+    ("dx_success", "dx_view_bg", TEXT_AA, "status text"),
+    ("dx_accent", "dx_view_bg", UI_AA, "accent control"),
+    ("dx_accent", "dx_sidebar_bg", UI_AA, "focused sidebar selection"),
+    ("dx_accent", "dx_rail_bg", UI_AA, "rail checked icon"),
+    ("dx_focus_ring", "dx_view_bg", UI_AA, "focus ring"),
+    ("dx_focus_ring", "dx_sidebar_bg", UI_AA, "focus ring"),
+    ("dx_focus_ring", "dx_raised_bg", UI_AA, "focus ring"),
+    ("dx_unread", "dx_view_bg", UI_AA, "unread dot"),
+    ("dx_flag", "dx_view_bg", UI_AA, "flag glyph"),
+]
+
+failures = []
+notes = []
+
+
+def fail(msg):
+    failures.append(msg)
+    print(f"FAIL {msg}")
+
+
+def ok(msg):
+    print(f"ok   {msg}")
+
+
+def strip_comments(text):
+    return re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+
+
+def luminance(hex_):
+    h = hex_.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    chans = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in chans]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def contrast(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def design_tokens(design_md):
+    """Token names from the first column of the token table in DESIGN.md."""
+    text = design_md.read_text()
+    return set(re.findall(r"^\|\s*`(dx_[a-z_]+)`\s*\|", text, flags=re.M))
+
+
+def parse_theme(path):
+    """Return {token: value} or record failures for any non-palette line."""
+    defs = {}
+    body = strip_comments(path.read_text())
+    for n, line in enumerate(body.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        m = re.fullmatch(r"@define-color\s+(dx_[a-z_]+)\s+([^;]+);", line)
+        if not m:
+            fail(f"{path.name}:{n}: not a @define-color dx_* line: {line!r}")
+            continue
+        name, value = m.group(1), m.group(2).strip()
+        if name in defs:
+            fail(f"{path.name}: {name} defined twice")
+        if "gradient" in value:
+            fail(f"{path.name}: {name} uses a gradient")
+        defs[name] = value
+    return defs
+
+
+def resolve_hex(defs, name, depth=0):
+    value = defs.get(name, "")
+    if value.startswith("@") and depth < 8:
+        return resolve_hex(defs, value[1:], depth + 1)
+    if re.fullmatch(r"#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}", value):
+        return value
+    return None
+
+
+def check_base(base, tokens):
+    body = strip_comments(base.read_text())
+    if re.search(r"#[0-9a-fA-F]{3,8}\b", body):
+        fail("base.css: hex colour literal (use @dx_* tokens)")
+    if re.search(r"\b(rgba?|hsla?)\s*\(", body):
+        fail("base.css: rgb()/hsl() colour literal (use @dx_* tokens)")
+    if re.search(r"gradient\s*\(|url\s*\(", body):
+        fail("base.css: gradient or image (themes are flat)")
+    if re.search(r"@define-color", body):
+        fail("base.css: @define-color belongs in a theme file")
+    named = re.findall(r":\s*[^;{}]*\b(black|white|red|blue|green|gray|grey|purple)\b", body)
+    if named:
+        fail(f"base.css: named colour(s) {sorted(set(named))}")
+    used = set(re.findall(r"@([A-Za-z_][A-Za-z0-9_]*)", body))
+    stray = sorted(u for u in used if not u.startswith("dx_"))
+    if stray:
+        fail(f"base.css: non-dx colour references {stray}")
+    unknown = sorted(u for u in used if u.startswith("dx_") and u not in tokens)
+    if unknown:
+        fail(f"base.css: tokens not in docs/DESIGN.md {unknown}")
+    else:
+        ok(f"base.css: {len(used)} tokens used, all listed in docs/DESIGN.md")
+    return used
+
+
+def gtk_parse(themes_dir, names):
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk
+    except (ImportError, ValueError) as exc:
+        notes.append(f"SKIP gtk-parse: PyGObject with Gtk 3 unavailable ({exc})")
+        print(notes[-1])
+        return
+    base = (themes_dir / "base.css").read_bytes()
+    accent = b"@define-color dx_accent #b04a8f; @define-color dx_on_accent #ffffff;\n"
+    for name in names:
+        theme = (themes_dir / f"{name}.css").read_bytes()
+        for label, data in (("theme+base", theme + b"\n" + base),
+                            ("theme+base+accent", theme + b"\n" + base + b"\n" + accent)):
+            provider = Gtk.CssProvider()
+            errors = []
+
+            def on_error(_p, section, err, errors=errors):
+                line = section.get_start_line() + 1 if section else 0
+                errors.append(f"line {line}: {err.message}")
+
+            provider.connect("parsing-error", on_error)
+            try:
+                provider.load_from_data(data)
+            except Exception as exc:  # GLib.Error on the first hard error
+                if not errors:
+                    errors.append(str(exc))
+            if errors:
+                fail(f"{name}: Gtk parse ({label}): {errors}")
+        ok(f"{name}: Gtk {Gtk.get_major_version()}.{Gtk.get_minor_version()} CssProvider parse")
+
+
+def check_contrast(name, defs):
+    bad = 0
+    for fg, bg, minimum, why in PAIRS:
+        a, b = resolve_hex(defs, fg), resolve_hex(defs, bg)
+        if a is None or b is None:
+            fail(f"{name}: {fg}/{bg} must be opaque #rrggbb for the contrast check")
+            bad += 1
+            continue
+        ratio = contrast(a, b)
+        if ratio < minimum:
+            fail(f"{name}: {fg} {a} on {bg} {b} = {ratio:.2f}:1 < {minimum}:1 ({why})")
+            bad += 1
+    acc = resolve_hex(defs, "dx_accent")
+    on = resolve_hex(defs, "dx_on_accent")
+    if acc and on:
+        best = "#ffffff" if contrast("#ffffff", acc) >= contrast("#000000", acc) else "#000000"
+        if on.lower() != best:
+            fail(f"{name}: dx_on_accent {on} is not the higher-contrast of black/white ({best}) for {acc}")
+            bad += 1
+    kind = THEMES[name]
+    view = resolve_hex(defs, "dx_view_bg")
+    if view:
+        is_light = luminance(view) > 0.5
+        if is_light != (kind == "light"):
+            fail(f"{name}: dx_view_bg {view} does not match theme kind {kind}")
+            bad += 1
+    if not bad:
+        ok(f"{name}: {len(PAIRS)} WCAG AA pairs, on-accent rule, {kind} mode")
+
+
+def check_icons(icons_dir):
+    svgs = sorted(icons_dir.rglob("*.svg"))
+    if not (icons_dir / "org.dxbh.EvolutionMail.svg").is_file():
+        fail("icons: data/icons/org.dxbh.EvolutionMail.svg missing")
+    symbolic = [p for p in svgs if p.parent.name == "symbolic"]
+    if not symbolic:
+        fail("icons: no symbolic icons under data/icons/symbolic/")
+    for p in svgs:
+        try:
+            root = ET.parse(p).getroot()
+        except ET.ParseError as exc:
+            fail(f"icons: {p.name}: {exc}")
+            continue
+        if root.get("viewBox") is None:
+            fail(f"icons: {p.name}: no viewBox")
+        if any(el.tag.lower().endswith("gradient") for el in root.iter()):
+            fail(f"icons: {p.name}: gradients are not allowed")
+        if p in symbolic and not p.name.endswith("-symbolic.svg"):
+            fail(f"icons: {p.name}: symbolic icons end in -symbolic.svg")
+    ok(f"icons: {len(svgs)} SVGs well-formed ({len(symbolic)} symbolic)")
+
+
+def main():
+    repo = pathlib.Path(__file__).resolve().parents[2]
+    themes_dir = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else repo / "data/themes").resolve()
+    design_md = repo / "docs/DESIGN.md"
+
+    tokens = design_tokens(design_md) if design_md.is_file() else set()
+    if not tokens:
+        fail("docs/DESIGN.md: no token table found")
+
+    base = themes_dir / "base.css"
+    if not base.is_file():
+        fail(f"{base}: missing")
+        return 1
+    check_base(base, tokens)
+
+    found = sorted(p.stem for p in themes_dir.glob("*.css") if p.name != "base.css")
+    if found != sorted(THEMES):
+        fail(f"theme files {found} != expected {sorted(THEMES)}")
+
+    names = [n for n in THEMES if (themes_dir / f"{n}.css").is_file()]
+    for name in names:
+        defs = parse_theme(themes_dir / f"{name}.css")
+        missing = sorted(tokens - defs.keys())
+        extra = sorted(defs.keys() - tokens)
+        if missing:
+            fail(f"{name}: missing tokens {missing}")
+        if extra:
+            fail(f"{name}: tokens not in docs/DESIGN.md {extra}")
+        if not missing and not extra:
+            ok(f"{name}: defines all {len(tokens)} tokens")
+        check_contrast(name, defs)
+
+    gtk_parse(themes_dir, names)
+    check_icons(themes_dir.parent / "icons")
+
+    print()
+    for n in notes:
+        print(n)
+    if failures:
+        print(f"{len(failures)} failure(s)")
+        return 1
+    print("css: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

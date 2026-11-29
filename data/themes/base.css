@@ -1,0 +1,478 @@
+/* base.css — every rule for every theme.
+ * SPDX-License-Identifier: MIT
+ *
+ * Load order (owned by modules/dxbh-omarchy/theme.c):
+ *   1. <theme>.css   palette, @define-color only    (APPLICATION priority)
+ *   2. base.css      this file                      (APPLICATION priority)
+ *   3. accent        @define-color dx_accent / dx_on_accent / dx_focus_ring /
+ *                    dx_unread, written at runtime  (APPLICATION + 1)
+ *
+ * Rules:
+ *   - Colours come only from @dx_* tokens (see docs/DESIGN.md). No literals:
+ *     tests/css/run rejects hex, rgb() and named colours in this file.
+ *   - No gradients, no background images.
+ *   - Fonts are not set here: the UI follows the system sans, the module sets
+ *     the mono font from `mono-font` / `omarchy-mono-font`.
+ *   - Motion is short and only on colour. GTK 3 has no prefers-reduced-motion
+ *     query: when `gtk-enable-animations` is false GTK drops every transition.
+ *
+ * Style classes .dx-* are added by patch 0011 (widget names and style
+ * classes for theming); the table of hooks is in docs/DESIGN.md.
+ */
+
+/* ---------- Window and base surfaces ---------- */
+
+window,
+window.background {
+  background-color: @dx_window_bg;
+  color: @dx_text;
+}
+
+.view,
+textview text,
+iconview,
+treeview.view {
+  background-color: @dx_view_bg;
+  color: @dx_text;
+}
+
+*:disabled {
+  color: alpha(@dx_text_secondary, 0.7);
+}
+
+separator,
+paned > separator {
+  background-color: @dx_separator;
+  min-width: 1px;
+  min-height: 1px;
+}
+
+/* ---------- Header bar ---------- */
+
+headerbar,
+.titlebar {
+  background-color: @dx_window_bg;
+  background-image: none;
+  color: @dx_text;
+  border-bottom: 1px solid @dx_separator;
+  box-shadow: none;
+  min-height: 44px;
+}
+
+headerbar:backdrop {
+  color: @dx_text_secondary;
+}
+
+headerbar .title {
+  font-weight: 600;
+}
+
+headerbar .subtitle {
+  color: @dx_text_secondary;
+}
+
+/* ---------- Buttons ---------- */
+
+button {
+  background-color: transparent;
+  background-image: none;
+  color: @dx_text;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+  padding: 4px 10px;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+button:hover {
+  background-color: @dx_hover_bg;
+}
+
+button:active,
+button:checked {
+  background-color: @dx_selected_bg;
+  color: @dx_selected_fg;
+}
+
+button.suggested-action,
+button.default {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+}
+
+button.suggested-action:hover {
+  background-color: shade(@dx_accent, 1.08);
+}
+
+button.destructive-action {
+  background-color: @dx_danger;
+  color: @dx_on_danger;
+}
+
+button:disabled {
+  background-color: transparent;
+  color: alpha(@dx_text_secondary, 0.6);
+}
+
+/* ---------- Keyboard focus ----------
+ * GTK 3.24 understands :focus-visible; the ring shows only for keyboard
+ * navigation, never on pointer clicks. */
+
+*:focus {
+  outline-style: none;
+}
+
+*:focus-visible,
+button:focus-visible,
+entry:focus-visible,
+treeview.view:focus-visible,
+row:focus-visible {
+  outline: 2px solid @dx_focus_ring;
+  outline-offset: -2px;
+  -gtk-outline-radius: 6px;
+}
+
+/* ---------- Entries (search, compose fields) ---------- */
+
+entry {
+  background-color: @dx_raised_bg;
+  background-image: none;
+  color: @dx_text;
+  border: 1px solid @dx_border;
+  border-radius: 7px;
+  box-shadow: none;
+  padding: 4px 8px;
+  caret-color: @dx_accent;
+}
+
+entry:focus {
+  border-color: @dx_focus_ring;
+}
+
+entry image {
+  color: @dx_text_secondary;
+}
+
+entry selection,
+textview text selection,
+label selection {
+  background-color: alpha(@dx_accent, 0.28);
+  color: @dx_text;
+}
+
+/* ---------- Tree views (folder tree, message list) ---------- */
+
+treeview.view {
+  -GtkTreeView-horizontal-separator: 8;
+  -GtkTreeView-grid-line-width: 0;
+  border-color: @dx_separator;
+}
+
+treeview.view:hover {
+  background-color: @dx_hover_bg;
+}
+
+treeview.view:selected {
+  background-color: @dx_selected_bg;
+  color: @dx_selected_fg;
+}
+
+treeview.view:selected:focus,
+treeview.view:focus:selected {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+}
+
+treeview.view header button {
+  background-color: @dx_view_bg;
+  color: @dx_text_secondary;
+  border-radius: 0;
+  border-bottom: 1px solid @dx_separator;
+  font-weight: 500;
+}
+
+/* ---------- Apple-style three panes ---------- */
+
+/* Icon rail: Mail, Calendar, Contacts, Tasks switcher (patch 0005). */
+.dx-rail {
+  background-color: @dx_rail_bg;
+  border-right: 1px solid @dx_separator;
+  padding: 6px 4px;
+}
+
+.dx-rail button {
+  border-radius: 8px;
+  padding: 8px;
+  color: @dx_text_secondary;
+}
+
+.dx-rail button:hover {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+.dx-rail button:checked {
+  background-color: @dx_selected_bg;
+  color: @dx_accent;
+}
+
+/* Mailbox sidebar: sectioned (Favorites, accounts, Smart Mailboxes). */
+.dx-sidebar,
+.dx-sidebar treeview.view {
+  background-color: @dx_sidebar_bg;
+  color: @dx_text;
+}
+
+.dx-sidebar treeview.view:selected {
+  background-color: @dx_selected_bg;
+  color: @dx_selected_fg;
+}
+
+.dx-sidebar treeview.view:selected:focus {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+}
+
+.dx-sidebar-section {
+  color: @dx_text_secondary;
+  font-weight: 600;
+  font-size: 0.85em;
+  padding: 10px 12px 4px 12px;
+}
+
+.dx-sidebar-count {
+  color: @dx_text_secondary;
+  font-feature-settings: "tnum";
+}
+
+/* Message list: three-line rows with unread margin (patch 0006). */
+.dx-message-list,
+.dx-message-list treeview.view {
+  background-color: @dx_view_bg;
+  color: @dx_text;
+}
+
+.dx-message-list .dx-row-secondary {
+  color: @dx_text_secondary;
+}
+
+.dx-message-list .dx-unread-dot {
+  color: @dx_unread;
+  background-color: @dx_unread;
+  border-radius: 999px;
+  min-width: 8px;
+  min-height: 8px;
+}
+
+.dx-message-list .dx-flag {
+  color: @dx_flag;
+}
+
+/* Reader pane and compact header (patch 0009). */
+.dx-reader {
+  background-color: @dx_view_bg;
+  color: @dx_text;
+}
+
+.dx-reader-header {
+  background-color: @dx_view_bg;
+  color: @dx_text;
+  border-bottom: 1px solid @dx_separator;
+  padding: 12px 16px;
+}
+
+.dx-reader-header .dx-reader-subject {
+  font-weight: 700;
+  font-size: 1.25em;
+}
+
+.dx-reader-header .dx-reader-meta {
+  color: @dx_text_secondary;
+}
+
+/* "Always load from <domain>" bar (patch 0008). */
+.dx-remote-content-bar {
+  background-color: @dx_raised_bg;
+  color: @dx_text;
+  border-bottom: 1px solid @dx_separator;
+  padding: 6px 12px;
+}
+
+/* My Day column (patch 0010). */
+.dx-myday {
+  background-color: @dx_sidebar_bg;
+  color: @dx_text;
+  border-left: 1px solid @dx_separator;
+}
+
+.dx-myday .dx-myday-title {
+  font-weight: 600;
+}
+
+.dx-myday .dx-myday-time {
+  color: @dx_text_secondary;
+  font-feature-settings: "tnum";
+}
+
+/* ---------- Density (GSettings `density`, class set on the toplevel) ---------- */
+
+.dx-density-compact .dx-message-list treeview.view,
+.dx-density-compact .dx-sidebar treeview.view {
+  -GtkTreeView-vertical-separator: 0;
+}
+
+.dx-density-comfortable .dx-message-list treeview.view,
+.dx-density-comfortable .dx-sidebar treeview.view {
+  -GtkTreeView-vertical-separator: 6;
+}
+
+/* ---------- Links ---------- */
+
+*:link,
+label link:link {
+  color: @dx_link;
+}
+
+*:visited {
+  color: @dx_link;
+}
+
+/* ---------- Infobars and status ---------- */
+
+infobar {
+  background-image: none;
+  border-bottom: 1px solid @dx_separator;
+}
+
+infobar.info > revealer > box,
+infobar.question > revealer > box {
+  background-color: @dx_raised_bg;
+  color: @dx_text;
+}
+
+infobar.warning > revealer > box {
+  background-color: @dx_raised_bg;
+  color: @dx_warning;
+}
+
+infobar.error > revealer > box {
+  background-color: @dx_danger;
+  color: @dx_on_danger;
+}
+
+.dx-status-ok {
+  color: @dx_success;
+}
+
+/* ---------- Popovers, menus, tooltips ---------- */
+
+popover,
+menu,
+.menu,
+.context-menu {
+  background-color: @dx_raised_bg;
+  color: @dx_text;
+  border: 1px solid @dx_border;
+  border-radius: 10px;
+  box-shadow: 0 6px 18px @dx_shadow;
+}
+
+menu menuitem,
+.menu menuitem {
+  padding: 4px 10px;
+  border-radius: 5px;
+}
+
+menu menuitem:hover,
+.menu menuitem:hover {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+}
+
+menu menuitem accelerator {
+  color: @dx_text_secondary;
+}
+
+tooltip,
+tooltip.background {
+  background-color: @dx_tooltip_bg;
+  color: @dx_tooltip_fg;
+  border-radius: 6px;
+  box-shadow: none;
+  text-shadow: none;
+}
+
+tooltip * {
+  color: @dx_tooltip_fg;
+}
+
+/* ---------- Notebooks (preferences, editors) ---------- */
+
+notebook > header {
+  background-color: @dx_window_bg;
+  border-color: @dx_separator;
+}
+
+notebook > header tab {
+  color: @dx_text_secondary;
+}
+
+notebook > header tab:checked {
+  color: @dx_text;
+  box-shadow: inset 0 -2px @dx_accent;
+}
+
+/* ---------- Scrollbars: thin overlay ---------- */
+
+scrollbar {
+  background-color: transparent;
+  border: none;
+}
+
+scrollbar slider {
+  background-color: alpha(@dx_scrollbar, 0.7);
+  border-radius: 999px;
+  min-width: 6px;
+  min-height: 6px;
+  border: 2px solid transparent;
+}
+
+scrollbar slider:hover {
+  background-color: @dx_scrollbar;
+}
+
+/* ---------- Check, radio, switch ---------- */
+
+check,
+radio {
+  background-color: @dx_raised_bg;
+  background-image: none;
+  border: 1px solid @dx_border;
+  color: @dx_on_accent;
+}
+
+check:checked,
+radio:checked {
+  background-color: @dx_accent;
+  border-color: @dx_accent;
+}
+
+switch {
+  background-color: @dx_selected_bg;
+  background-image: none;
+  border-radius: 999px;
+  border: 1px solid @dx_border;
+}
+
+switch:checked {
+  background-color: @dx_accent;
+}
+
+switch slider {
+  background-color: @dx_view_bg;
+  background-image: none;
+  border-radius: 999px;
+  border: 1px solid @dx_border;
+}
