@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Installed into the private prefix only (never /usr). The dxbh-omarchy
+# module posts its own new-mail notification (with an open-message action)
+# and plays its own sound, so the stock mail-notification plugin's popup and
+# sound would be duplicates. Users can still turn them back on in
+# Edit → Plugins → Mail Notification; this only changes the defaults.
+
+[org.gnome.evolution.plugin.mail-notification]
+notify-status-enabled=false
+notify-sound-enabled=false

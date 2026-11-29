@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# evolution-mail-ctl dev simulate-new-mail EML [--json] [--open]
+#
+# Appends EML to the local "dxbh-test" folder of the running Evolution Mail
+# and announces it exactly like new mail: toast with the open-message default
+# action, sound (notify-sound), state.json for the bar. Prints the folder URI,
+# uid and the toast's default action.
+#
+# Needs the app started with DXBH_EVOLUTION_MAIL_DEBUG=1 (debug Bridge
+# members, docs/CONTRACT.md). Synthetic messages only: tests/fixtures/eml/.
+set -euo pipefail
+
+BUS=org.dxbh.EvolutionMail
+OBJ=/org/dxbh/EvolutionMail/Bridge
+IFACE=org.dxbh.EvolutionMail.Bridge
+
+usage() {
+  echo "usage: evolution-mail-ctl dev simulate-new-mail EML [--json] [--open]" >&2
+  exit "${1:-1}"
+}
+
+eml="" json=0 open=0
+while (($#)); do
+  case "$1" in
+    --json) json=1 ;;
+    --open) open=1 ;;
+    -h|--help) usage 0 ;;
+    -*) usage ;;
+    *) [[ -z "$eml" ]] || usage; eml="$1" ;;
+  esac
+  shift
+done
+[[ -n "$eml" ]] || usage
+[[ -f "$eml" ]] || { echo "simulate-new-mail: no such file: $eml" >&2; exit 1; }
+eml="$(realpath -- "$eml")"
+
+if ! gdbus introspect --session --dest "$BUS" --object-path "$OBJ" >/dev/null 2>&1; then
+  echo "simulate-new-mail: Evolution Mail is not running (no $BUS on the session bus)" >&2
+  exit 1
+fi
+if ! gdbus introspect --session --dest "$BUS" --object-path "$OBJ" | grep -q InjectLocalMessage; then
+  cat >&2 <<MSG
+simulate-new-mail: the running Evolution Mail was started without debug members.
+Restart it with DXBH_EVOLUTION_MAIL_DEBUG=1, for example:
+  systemctl --user set-environment DXBH_EVOLUTION_MAIL_DEBUG=1
+  systemctl --user restart dxbh-evolution-mail.service
+(and 'systemctl --user unset-environment DXBH_EVOLUTION_MAIL_DEBUG' afterwards)
+MSG
+  exit 1
+fi
+
+call() {
+  local method="$1"
+  shift
+  gdbus call --session --dest "$BUS" --object-path "$OBJ" --method "$IFACE.$method" "$@"
+}
+
+reply="$(call InjectLocalMessage "$eml")"
+folder="$(sed -E "s/^\('([^']*)', '([^']*)'\)$/\1/" <<<"$reply")"
+uid="$(sed -E "s/^\('([^']*)', '([^']*)'\)$/\2/" <<<"$reply")"
+if [[ -z "$folder" || "$folder" == "$reply" ]]; then
+  echo "simulate-new-mail: unexpected reply: $reply" >&2
+  exit 1
+fi
+
+# gdbus prints the action in double quotes (it contains single quotes).
+last="$(call LastNotification)"
+action="$(grep -Eo "'default-action': <\"[^\"]*\">" <<<"$last" | sed -E "s/^'default-action': <\"(.*)\">$/\1/" || true)"
+
+if ((open)); then
+  call OpenMessage "$folder" "$uid" >/dev/null
+fi
+
+if ((json)); then
+  jq -n --arg folderUri "$folder" --arg uid "$uid" --arg defaultAction "$action" \
+    '{folderUri: $folderUri, uid: $uid, defaultAction: $defaultAction}'
+else
+  printf 'folderUri:      %s\nuid:            %s\ndefault action: %s\n' "$folder" "$uid" "$action"
+fi
