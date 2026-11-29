@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Regenerate patches/<component>/NNNN-slug.patch and series from the commits
+# on top of upstream/<version> in a working tree made by patches-import.
+#
+# The file slug comes from a "Patch-Name: slug" trailer in the commit
+# message when present, else from the subject (git format-patch naming).
+# Output is reproducible: zero commit ids, full blob ids, no signature.
+# Each patch must stay under the size budget (default 400 changed lines in
+# upstream files; DXP_MAX_LINES overrides); export fails otherwise.
+#
+# Usage: scripts/dev/patches-export [--component C] [--dir DIR]
+set -euo pipefail
+# shellcheck source=scripts/dev/patches-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/patches-lib.sh"
+
+component=evolution dir=""
+while (($#)); do
+  case "$1" in
+    --component) component="${2:?}"; shift 2 ;;
+    --dir) dir="${2:?}"; shift 2 ;;
+    -h|--help) sed -n '3,14p' "$0"; exit 0 ;;
+    *) dxp_die "unknown argument: $1" ;;
+  esac
+done
+
+version="$(dxp_version_of_url "$(dxp_lock "$component" url)")"
+[[ -n "$dir" ]] || dir="$(dxp_default_dev_dir "$component")"
+[[ -d "$dir/.git" ]] || dxp_die "$dir is not a working tree from patches-import"
+git -C "$dir" rev-parse -q --verify "refs/tags/upstream/$version" >/dev/null \
+  || dxp_die "$dir has no upstream/$version tag"
+[[ -z "$(git -C "$dir" status --porcelain --untracked-files=no)" ]] \
+  || dxp_die "$dir has uncommitted changes"
+
+out="$DXP_REPO/patches/$component"
+max="${DXP_MAX_LINES:-400}"
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+
+git -C "$dir" -c core.abbrev=12 -c diff.algorithm=myers format-patch -q \
+  --zero-commit --full-index --no-signature --no-numbered \
+  -o "$tmp" "upstream/$version..HEAD"
+
+mkdir -p "$out"
+rm -f -- "$out"/[0-9][0-9][0-9][0-9]-*.patch
+: > "$tmp/series"
+over=0
+n=0
+for f in "$tmp"/*.patch; do
+  [[ -e "$f" ]] || break
+  n=$((n + 1))
+  slug="$(sed -n 's/^Patch-Name:[[:space:]]*\([A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' "$f" | head -n1)"
+  if [[ -z "$slug" ]]; then
+    slug="${f##*/}"; slug="${slug#[0-9][0-9][0-9][0-9]-}"; slug="${slug%.patch}"
+  fi
+  name="$(printf '%04d-%s.patch' "$n" "$slug")"
+  cp -- "$f" "$out/$name"
+  echo "$name" >> "$tmp/series"
+  # Size budget: added + removed lines.
+  lines="$(git apply --numstat "$f" | awk '{s += $1 + $2} END {print s + 0}')"
+  if ((lines > max)); then
+    echo "budget: $name changes $lines lines (max $max)" >&2
+    over=1
+  fi
+done
+
+{
+  echo "# Applied in order with git apply --index onto the pristine"
+  echo "# $component-$version tarball pinned in upstream/lock.json."
+  cat "$tmp/series"
+} > "$out/series"
+
+dxp_note "exported $n patch(es) to patches/$component/"
+((over == 0)) || dxp_die "one or more patches exceed the size budget"

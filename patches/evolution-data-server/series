@@ -1,0 +1,2 @@
+# Applied in order with git apply --index onto the pristine
+# evolution-data-server tarball pinned in upstream/lock.json. Empty in v1.

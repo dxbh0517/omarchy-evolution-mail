@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:32:59 -0500
+Subject: [PATCH] mail: maintain All Inboxes and All Sent search folders
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add a unified-mailboxes key (org.gnome.evolution.mail, default true).
+When it is set, vfolder_load_storage() creates two search folders if
+they do not exist yet, "All Inboxes" and "All Sent", with no
+conditions (match everything) and specific-folder sources. As
+MailFolderCache reports each folder available, Inbox-type folders are
+added to All Inboxes and Sent-type folders to All Sent, and the context
+is saved. Deleted folders already drop out through
+mail_vfolder_delete_folder().
+
+The rule names are stable, untranslated identifiers exported as
+MAIL_VFOLDER_UNIFIED_INBOXES / _SENT, with mail_vfolder_is_unified_name()
+for UI code that wants to label or place them.
+
+The folder tree now sorts the Search Folders store before the accounts,
+so the unified mailboxes sit at the top of the sidebar.
+
+Users can still edit or delete both folders like any search folder;
+turning the key off stops creating and feeding them.
+
+Upstream-Status: Inappropriate [product policy; the source-feeding hook could be proposed separately]
+Covers: PLAN.md §2 patch 4 (em-folder-tree-model, mail-vfolder)
+Patch-Name: mail-unified-all-inboxes-all-sent
+---
+ data/org.gnome.evolution.mail.gschema.xml.in |   5 +
+ src/libemail-engine/mail-vfolder.c           | 100 +++++++++++++++++++
+ src/libemail-engine/mail-vfolder.h           |   6 ++
+ src/mail/em-folder-tree-model.c              |  14 ++-
+ 4 files changed, 122 insertions(+), 3 deletions(-)
+
+diff --git a/data/org.gnome.evolution.mail.gschema.xml.in b/data/org.gnome.evolution.mail.gschema.xml.in
+index f2fe5631d359bc46a87d5f1e09a843dddb1ca883..0c3755fd8df7528984fd776b82a38eba68d74432 100644
+--- a/data/org.gnome.evolution.mail.gschema.xml.in
++++ b/data/org.gnome.evolution.mail.gschema.xml.in
+@@ -520,6 +520,11 @@
+       <_summary>Show mails in headers part of the message preview when name is available</_summary>
+       <_description>When set to false, the mail addresses which contain both the name and the email parts in headers like To/Cc/Bcc will be shown only with the name part, without the actual email, with the name made clickable.</_description>
+     </key>
++    <key name="unified-mailboxes" type="b">
++      <default>true</default>
++      <_summary>Maintain “All Inboxes” and “All Sent” search folders</_summary>
++      <_description>When set, two search folders are created if missing and every account’s Inbox and Sent folder is added to them as it becomes available.</_description>
++    </key>
+     <key name="thread-subject" type="b">
+       <default>false</default>
+       <_summary>Thread the message-list based on Subject</_summary>
+diff --git a/src/libemail-engine/mail-vfolder.c b/src/libemail-engine/mail-vfolder.c
+index c3776ba4f221e7633b3d79e7e426917c6d209145..133648b15c909499d3ea604b0fe7574764f32769 100644
+--- a/src/libemail-engine/mail-vfolder.c
++++ b/src/libemail-engine/mail-vfolder.c
+@@ -1013,6 +1013,10 @@ rule_changed (EFilterRule *rule,
+ 	query = g_string_new ("");
+ 	e_filter_rule_build_code (rule, query);
+ 
++	/* The unified search folders have no conditions: match everything. */
++	if (!query->len && mail_vfolder_is_unified_name (rule->name))
++		g_string_append (query, "#t");
++
+ 	vfolder_setup (session, folder, query->str, sources_uri);
+ 
+ 	g_string_free (query, TRUE);
+@@ -1182,11 +1186,89 @@ store_folder_renamed_cb (CamelStore *store,
+ 	}
+ }
+ 
++static gboolean glob_unified_mailboxes = FALSE;
++
++gboolean
++mail_vfolder_is_unified_name (const gchar *name)
++{
++	return g_strcmp0 (name, MAIL_VFOLDER_UNIFIED_INBOXES) == 0 ||
++	       g_strcmp0 (name, MAIL_VFOLDER_UNIFIED_SENT) == 0;
++}
++
++/* Adds an Inbox or Sent folder to the matching unified search folder. */
++static void
++vfolder_unified_note_folder (MailFolderCache *cache,
++			     CamelStore *store,
++			     const gchar *folder_name)
++{
++	CamelFolderInfoFlags flags = 0;
++	EFilterRule *rule;
++	const gchar *rule_name;
++	gchar *uri;
++
++	if (!glob_unified_mailboxes || !context || vfolder_shutdown ||
++	    CAMEL_IS_VEE_STORE (store) ||
++	    !mail_folder_cache_get_folder_info_flags (cache, store, folder_name, &flags))
++		return;
++
++	switch (flags & CAMEL_FOLDER_TYPE_MASK) {
++	case CAMEL_FOLDER_TYPE_INBOX:
++		rule_name = MAIL_VFOLDER_UNIFIED_INBOXES;
++		break;
++	case CAMEL_FOLDER_TYPE_SENT:
++		rule_name = MAIL_VFOLDER_UNIFIED_SENT;
++		break;
++	default:
++		return;
++	}
++
++	rule = e_rule_context_find_rule (E_RULE_CONTEXT (context), rule_name, NULL);
++	if (!EM_IS_VFOLDER_RULE (rule) ||
++	    em_vfolder_rule_get_with (EM_VFOLDER_RULE (rule)) != EM_VFOLDER_RULE_WITH_SPECIFIC)
++		return;
++
++	uri = e_mail_folder_uri_build (store, folder_name);
++
++	if (!em_vfolder_rule_find_source (EM_VFOLDER_RULE (rule), uri)) {
++		gchar *user;
++
++		em_vfolder_rule_add_source (EM_VFOLDER_RULE (rule), uri);
++
++		user = g_build_filename (mail_session_get_config_dir (), "vfolders.xml", NULL);
++		e_rule_context_save (E_RULE_CONTEXT (context), user);
++		g_free (user);
++	}
++
++	g_free (uri);
++}
++
++/* Creates a missing unified search folder rule. Returns TRUE if added. */
++static gboolean
++vfolder_unified_ensure_rule (const gchar *name)
++{
++	EFilterRule *rule;
++
++	if (e_rule_context_find_rule (E_RULE_CONTEXT (context), name, NULL))
++		return FALSE;
++
++	rule = em_vfolder_rule_new ();
++	e_filter_rule_set_name (rule, name);
++	e_filter_rule_set_source (rule, E_FILTER_SOURCE_INCOMING);
++	em_vfolder_rule_set_with (EM_VFOLDER_RULE (rule), EM_VFOLDER_RULE_WITH_SPECIFIC);
++	em_vfolder_rule_set_autoupdate (EM_VFOLDER_RULE (rule), TRUE);
++
++	/* The context takes ownership and emits "rule-added". */
++	e_rule_context_add_rule (E_RULE_CONTEXT (context), rule);
++
++	return TRUE;
++}
++
+ static void
+ folder_available_cb (MailFolderCache *cache,
+                      CamelStore *store,
+                      const gchar *folder_name)
+ {
++	vfolder_unified_note_folder (cache, store, folder_name);
+ 	mail_vfolder_note_folder (store, folder_name, FALSE);
+ }
+ 
+@@ -1326,6 +1408,24 @@ vfolder_load_storage (EMailSession *session)
+ 		}
+ 	}
+ 
++	settings = e_util_ref_settings ("org.gnome.evolution.mail");
++	glob_unified_mailboxes = g_settings_get_boolean (settings, "unified-mailboxes");
++	g_clear_object (&settings);
++
++	if (glob_unified_mailboxes) {
++		gboolean added;
++
++		/* Not "||": both rules must be ensured. */
++		added = vfolder_unified_ensure_rule (MAIL_VFOLDER_UNIFIED_INBOXES);
++		added = vfolder_unified_ensure_rule (MAIL_VFOLDER_UNIFIED_SENT) || added;
++
++		if (added) {
++			user = g_build_filename (config_dir, "vfolders.xml", NULL);
++			e_rule_context_save (E_RULE_CONTEXT (context), user);
++			g_free (user);
++		}
++	}
++
+ 	folder_cache = e_mail_session_get_folder_cache (session);
+ 
+ 	g_signal_connect (
+diff --git a/src/libemail-engine/mail-vfolder.h b/src/libemail-engine/mail-vfolder.h
+index 0b21637f8bd22cccebfe1e66f2c79c2169a13368..abb86b008b81a03e518c2b94ec63f65a3e33c6e4 100644
+--- a/src/libemail-engine/mail-vfolder.h
++++ b/src/libemail-engine/mail-vfolder.h
+@@ -15,7 +15,13 @@
+ #include <libemail-engine/e-mail-session.h>
+ #include <libemail-engine/em-vfolder-rule.h>
+ 
++/* Names of the built-in unified search folders. They are rule names, so
++ * they stay untranslated; the UI may show translated labels for them. */
++#define MAIL_VFOLDER_UNIFIED_INBOXES	"All Inboxes"
++#define MAIL_VFOLDER_UNIFIED_SENT	"All Sent"
++
+ void		vfolder_load_storage		(EMailSession *session);
++gboolean	mail_vfolder_is_unified_name	(const gchar *name);
+ 
+ /* close up, clean up */
+ void		mail_vfolder_shutdown		(void);
+diff --git a/src/mail/em-folder-tree-model.c b/src/mail/em-folder-tree-model.c
+index b8e6c3672af543e08832ba4f4217426cfe8ac4d6..48991407a1f8eb47d31e4260eb0a568bfe3d5514 100644
+--- a/src/mail/em-folder-tree-model.c
++++ b/src/mail/em-folder-tree-model.c
+@@ -439,9 +439,17 @@ folder_tree_model_sort (GtkTreeModel *model,
+ 		else
+ 			rv = 1;
+ 	} else if (a_is_store && b_is_store) {
+-		rv = e_mail_account_store_compare_services (
+-			folder_tree_model->priv->account_store,
+-			service_a, service_b);
++		/* Search folders (with All Inboxes / All Sent) come first. */
++		gboolean a_is_vfolder = g_strcmp0 (store_uid, E_MAIL_SESSION_VFOLDER_UID) == 0;
++		gboolean b_is_vfolder = CAMEL_IS_SERVICE (service_b) &&
++			g_strcmp0 (camel_service_get_uid (service_b), E_MAIL_SESSION_VFOLDER_UID) == 0;
++
++		if (a_is_vfolder != b_is_vfolder)
++			rv = a_is_vfolder ? -1 : 1;
++		else
++			rv = e_mail_account_store_compare_services (
++				folder_tree_model->priv->account_store,
++				service_a, service_b);
+ 
+ 	} else {
+ 		/* Inbox is always first. */

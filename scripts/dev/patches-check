@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Check that every patch series applies to its pristine, sha256-verified
+# release tarball from upstream/lock.json: each patch in series order gets
+# `git apply --check`, then `git apply --index` so later patches see the
+# earlier ones. Also enforces the Upstream-Status/Covers headers.
+# Runs in a throw-away directory; the cache keeps the tarballs.
+#
+# Usage: scripts/dev/patches-check [--component C]...
+#   DXBH_EVOLUTION_MAIL_OFFLINE=1  never download; fail without a cached tarball
+# Exit 0 = all series apply; 1 = a patch fails or a tarball is unavailable.
+set -euo pipefail
+# shellcheck source=scripts/dev/patches-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/patches-lib.sh"
+
+components=()
+while (($#)); do
+  case "$1" in
+    --component) components+=("${2:?}"); shift 2 ;;
+    -h|--help) sed -n '3,12p' "$0"; exit 0 ;;
+    *) dxp_die "unknown argument: $1" ;;
+  esac
+done
+((${#components[@]})) || mapfile -t components < <(dxp_components)
+
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+failed=0
+
+for component in "${components[@]}"; do
+  mapfile -t patches < <(dxp_series "$component")
+  if ((${#patches[@]} == 0)); then
+    echo "ok   $component: empty series"
+    continue
+  fi
+
+  for p in "${patches[@]}"; do
+    grep -q '^Upstream-Status: ' "$p" || { echo "FAIL ${p##*/}: no Upstream-Status: header"; failed=1; }
+    grep -q '^Covers: ' "$p" || { echo "FAIL ${p##*/}: no Covers: header"; failed=1; }
+  done
+
+  url="$(dxp_lock "$component" url)"
+  sha="$(dxp_lock "$component" sha256)"
+  version="$(dxp_version_of_url "$url")"
+  tarball="$(dxp_fetch "$url" "$sha")"
+  tree="$tmp/$component"
+  dxp_pristine "$tarball" "$version" "$tree" >/dev/null
+
+  for p in "${patches[@]}"; do
+    if git -C "$tree" apply --check "$p" 2>"$tmp/err" && git -C "$tree" apply --index "$p" 2>>"$tmp/err"; then
+      echo "ok   $component: ${p##*/}"
+    else
+      echo "FAIL $component: ${p##*/}"
+      sed 's/^/     /' "$tmp/err"
+      failed=1
+      break
+    fi
+  done
+done
+
+((failed == 0)) || exit 1
+echo "all series apply to their pristine tarballs"

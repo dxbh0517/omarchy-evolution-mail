@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:37:06 -0500
+Subject: [PATCH] mail: stack the side-by-side mail layout in narrow windows
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add EMailPanedView:collapse-width, bound to the new paned-collapse-width
+key (default 760 px, 0 disables). When the mail view is narrower than
+that, a side-by-side message list and preview are shown stacked, list
+above preview, and return to side by side once the view is 48 px wider
+than the threshold again.
+
+Only the paned's orientation changes: the view's own orientation, the
+saved layout and the message-list view (three-line rows) stay as they
+are. Re-orienting is deferred to an idle so it never happens inside a
+size allocation.
+
+Upstream-Status: Pending
+Covers: PLAN.md §2 patch 7; DESIGN.md A6
+Patch-Name: mail-paned-view-responsive-collapse
+---
+ data/org.gnome.evolution.mail.gschema.xml.in |   5 +
+ src/mail/e-mail-paned-view.c                 | 159 ++++++++++++++++++-
+ src/mail/e-mail-paned-view.h                 |   5 +
+ 3 files changed, 165 insertions(+), 4 deletions(-)
+
+diff --git a/data/org.gnome.evolution.mail.gschema.xml.in b/data/org.gnome.evolution.mail.gschema.xml.in
+index d074340dda0a033c84557e9208d7a49951c05922..5a85261538a0934ca874236666b0dd736cc0b410 100644
+--- a/data/org.gnome.evolution.mail.gschema.xml.in
++++ b/data/org.gnome.evolution.mail.gschema.xml.in
+@@ -520,6 +520,11 @@
+       <_summary>Show mails in headers part of the message preview when name is available</_summary>
+       <_description>When set to false, the mail addresses which contain both the name and the email parts in headers like To/Cc/Bcc will be shown only with the name part, without the actual email, with the name made clickable.</_description>
+     </key>
++    <key name="paned-collapse-width" type="i">
++      <default>760</default>
++      <_summary>Width below which the side-by-side mail layout stacks</_summary>
++      <_description>When the mail view is narrower than this many pixels, a side-by-side message list and preview are shown one above the other until the view is wide again. The saved layout does not change. 0 disables it.</_description>
++    </key>
+     <key name="message-list-three-line" type="b">
+       <default>true</default>
+       <_summary>Three-line rows in the vertical message list</_summary>
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index 3f4bdc48fa4ace33b8bb5b605dffec205a97b8ac..de2059c7016decd55cacde07d3559fb7bf02771e 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -44,11 +44,21 @@ struct _EMailPanedViewPrivate {
+ 	gchar *last_selected_uid;
+ 
+ 	gboolean preview_toolbar_visible;
++
++	/* Responsive collapse: below collapse_width a side-by-side
++	 * layout is shown stacked, without changing the saved layout. */
++	gint collapse_width;
++	gboolean collapsed;
++	guint responsive_idle_id;
+ };
+ 
++/* Width the view must regain above collapse-width before un-stacking. */
++#define RESPONSIVE_HYSTERESIS 48
++
+ enum {
+ 	PROP_0,
+ 	PROP_PREVIEW_TOOLBAR_VISIBLE,
++	PROP_COLLAPSE_WIDTH,
+ 	N_PROPS,
+ 	PROP_FORWARD_STYLE,
+ 	PROP_GROUP_BY_THREADS,
+@@ -332,6 +342,77 @@ mail_paned_view_notify_orientation_cb (GtkWidget *paned,
+ 	g_object_unref (settings);
+ }
+ 
++/* Applies the view's orientation to the paned, stacking it when collapsed. */
++static void
++mail_paned_view_update_paned_orientation (EMailPanedView *self)
++{
++	GtkOrientation orientation;
++
++	if (!self->priv->paned)
++		return;
++
++	orientation = e_mail_view_get_orientation (E_MAIL_VIEW (self));
++
++	if (self->priv->collapsed)
++		orientation = GTK_ORIENTATION_VERTICAL;
++
++	if (gtk_orientable_get_orientation (GTK_ORIENTABLE (self->priv->paned)) != orientation)
++		gtk_orientable_set_orientation (GTK_ORIENTABLE (self->priv->paned), orientation);
++}
++
++static void
++mail_paned_view_notify_view_orientation_cb (GObject *object,
++					    GParamSpec *param,
++					    gpointer user_data)
++{
++	mail_paned_view_update_paned_orientation (E_MAIL_PANED_VIEW (object));
++}
++
++static gboolean
++mail_paned_view_should_collapse (EMailPanedView *self,
++				 gint width)
++{
++	if (self->priv->collapse_width <= 0 || width <= 1)
++		return FALSE;
++
++	if (self->priv->collapsed)
++		return width < self->priv->collapse_width + RESPONSIVE_HYSTERESIS;
++
++	return width < self->priv->collapse_width;
++}
++
++static gboolean
++mail_paned_view_responsive_idle_cb (gpointer user_data)
++{
++	EMailPanedView *self = user_data;
++	gboolean collapse;
++
++	self->priv->responsive_idle_id = 0;
++
++	collapse = mail_paned_view_should_collapse (self, gtk_widget_get_allocated_width (GTK_WIDGET (self)));
++
++	if (collapse != self->priv->collapsed) {
++		self->priv->collapsed = collapse;
++		mail_paned_view_update_paned_orientation (self);
++	}
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++mail_paned_view_size_allocate (GtkWidget *widget,
++			       GtkAllocation *allocation)
++{
++	EMailPanedView *self = E_MAIL_PANED_VIEW (widget);
++
++	GTK_WIDGET_CLASS (e_mail_paned_view_parent_class)->size_allocate (widget, allocation);
++
++	/* Never re-orient inside an allocation; defer to an idle. */
++	if (mail_paned_view_should_collapse (self, allocation->width) != self->priv->collapsed &&
++	    !self->priv->responsive_idle_id)
++		self->priv->responsive_idle_id = g_idle_add (mail_paned_view_responsive_idle_cb, self);
++}
++
+ static void
+ mail_paned_view_restore_state_cb (EShellWindow *shell_window,
+                                   EShellView *shell_view,
+@@ -422,6 +503,12 @@ mail_paned_view_set_property (GObject *object,
+ 				E_MAIL_PANED_VIEW (object),
+ 				g_value_get_boolean (value));
+ 			return;
++
++		case PROP_COLLAPSE_WIDTH:
++			e_mail_paned_view_set_collapse_width (
++				E_MAIL_PANED_VIEW (object),
++				g_value_get_int (value));
++			return;
+ 	}
+ 
+ 	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
+@@ -475,6 +562,13 @@ mail_paned_view_get_property (GObject *object,
+ 				e_mail_paned_view_get_preview_toolbar_visible (
+ 				E_MAIL_PANED_VIEW (object)));
+ 			return;
++
++		case PROP_COLLAPSE_WIDTH:
++			g_value_set_int (
++				value,
++				e_mail_paned_view_get_collapse_width (
++				E_MAIL_PANED_VIEW (object)));
++			return;
+ 	}
+ 
+ 	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
+@@ -487,6 +581,11 @@ mail_paned_view_dispose (GObject *object)
+ 
+ 	e_mail_reader_dispose (E_MAIL_READER (object));
+ 
++	if (self->priv->responsive_idle_id) {
++		g_source_remove (self->priv->responsive_idle_id);
++		self->priv->responsive_idle_id = 0;
++	}
++
+ 	g_clear_object (&self->priv->paned);
+ 	g_clear_object (&self->priv->scrolled_window);
+ 
+@@ -793,6 +892,11 @@ mail_paned_view_constructed (GObject *object)
+ 		self->priv->display, "headers-collapsed",
+ 		G_SETTINGS_BIND_DEFAULT);
+ 
++	g_settings_bind (
++		settings, "paned-collapse-width",
++		object, "collapse-width",
++		G_SETTINGS_BIND_GET);
++
+ 	g_object_unref (settings);
+ 
+ 	/* Build content widgets. */
+@@ -805,10 +909,11 @@ mail_paned_view_constructed (GObject *object)
+ 	self->priv->paned = g_object_ref (widget);
+ 	gtk_widget_show (widget);
+ 
+-	e_binding_bind_property (
+-		object, "orientation",
+-		widget, "orientation",
+-		G_BINDING_SYNC_CREATE);
++	/* Not a plain binding: the paned stacks while collapsed. */
++	g_signal_connect (
++		object, "notify::orientation",
++		G_CALLBACK (mail_paned_view_notify_view_orientation_cb), NULL);
++	mail_paned_view_update_paned_orientation (self);
+ 
+ 	container = self->priv->paned;
+ 
+@@ -1196,6 +1301,8 @@ e_mail_paned_view_class_init (EMailPanedViewClass *class)
+ 	object_class->set_property = mail_paned_view_set_property;
+ 	object_class->get_property = mail_paned_view_get_property;
+ 
++	GTK_WIDGET_CLASS (class)->size_allocate = mail_paned_view_size_allocate;
++
+ 	mail_view_class = E_MAIL_VIEW_CLASS (class);
+ 	mail_view_class->set_search_strings = mail_paned_view_set_search_strings;
+ 	mail_view_class->get_view_instance = mail_paned_view_get_view_instance;
+@@ -1243,6 +1350,23 @@ e_mail_paned_view_class_init (EMailPanedViewClass *class)
+ 			G_PARAM_EXPLICIT_NOTIFY |
+ 			G_PARAM_STATIC_STRINGS);
+ 
++	/**
++	 * EMailPanedView:collapse-width:
++	 *
++	 * Below this width (in pixels) a side-by-side layout is shown stacked,
++	 * message list above the preview, until the view is wide again.
++	 * The saved layout does not change. 0 disables it.
++	 *
++	 * Since: 3.62
++	 **/
++	properties[PROP_COLLAPSE_WIDTH] =
++		g_param_spec_int (
++			"collapse-width", NULL, NULL,
++			0, G_MAXINT, 0,
++			G_PARAM_READWRITE |
++			G_PARAM_EXPLICIT_NOTIFY |
++			G_PARAM_STATIC_STRINGS);
++
+ 	g_object_class_install_properties (object_class, N_PROPS, properties);
+ }
+ 
+@@ -1337,3 +1461,30 @@ e_mail_paned_view_take_preview_toolbar (EMailPanedView *self,
+ 
+ 	gtk_box_pack_start (GTK_BOX (self->priv->preview_toolbar_box), toolbar, FALSE, FALSE, 0);
+ }
++
++gint
++e_mail_paned_view_get_collapse_width (EMailPanedView *view)
++{
++	g_return_val_if_fail (E_IS_MAIL_PANED_VIEW (view), 0);
++
++	return view->priv->collapse_width;
++}
++
++void
++e_mail_paned_view_set_collapse_width (EMailPanedView *view,
++				      gint collapse_width)
++{
++	g_return_if_fail (E_IS_MAIL_PANED_VIEW (view));
++
++	collapse_width = MAX (0, collapse_width);
++
++	if (view->priv->collapse_width == collapse_width)
++		return;
++
++	view->priv->collapse_width = collapse_width;
++
++	if (!view->priv->responsive_idle_id)
++		view->priv->responsive_idle_id = g_idle_add (mail_paned_view_responsive_idle_cb, view);
++
++	g_object_notify_by_pspec (G_OBJECT (view), properties[PROP_COLLAPSE_WIDTH]);
++}
+diff --git a/src/mail/e-mail-paned-view.h b/src/mail/e-mail-paned-view.h
+index 0d39835efd0bcb098b4cde699d5d316451127cc8..8d3d01ddad01644fe203a2171de8230ea403b9c5 100644
+--- a/src/mail/e-mail-paned-view.h
++++ b/src/mail/e-mail-paned-view.h
+@@ -54,6 +54,11 @@ void		e_mail_paned_view_hide_message_list_pane
+ 						(EMailPanedView *view,
+ 						 gboolean visible);
+ GtkWidget *	e_mail_paned_view_get_preview	(EMailPanedView *view);
++gint		e_mail_paned_view_get_collapse_width
++						(EMailPanedView *view);
++void		e_mail_paned_view_set_collapse_width
++						(EMailPanedView *view,
++						 gint collapse_width);
+ gboolean	e_mail_paned_view_get_preview_toolbar_visible
+ 						(EMailPanedView *view);
+ void		e_mail_paned_view_set_preview_toolbar_visible

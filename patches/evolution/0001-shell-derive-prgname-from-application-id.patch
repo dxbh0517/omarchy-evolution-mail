@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:29:41 -0500
+Subject: [PATCH] shell: derive prgname from the application id
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+main() hard-codes g_set_prgname ("org.gnome.Evolution") even when the
+build overrides the application id with -DOVERRIDE_APPLICATION_ID. The
+Wayland app-id and the X11 WM_CLASS then point at the stock desktop file,
+so a side-by-side build gets the wrong icon, the wrong taskbar grouping
+and the wrong window rules.
+
+Use APPLICATION_ID, which already falls back to org.gnome.Evolution.
+
+Upstream-Status: Pending
+Covers: PLAN.md §2 patch 1; CONTRACT Identifiers (desktop id = org.dxbh.EvolutionMail)
+Patch-Name: shell-derive-prgname-from-application-id
+---
+ src/shell/main.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/shell/main.c b/src/shell/main.c
+index b3be2f824dee81f1e82450eeea4a4821fecf5de3..6df334a526b8857c69fa8ffaffd4db6bb4da4704 100644
+--- a/src/shell/main.c
++++ b/src/shell/main.c
+@@ -268,8 +268,11 @@ main (gint argc,
+ 		g_setenv ("WEBKIT_FORCE_SANDBOX", "0", FALSE);
+ 	}
+ 
+-	/* To pair the app with the desktop file */
+-	g_set_prgname ("org.gnome.Evolution");
++	/* To pair the app with the desktop file. Derive the program name from
++	 * the application id, so builds configured with
++	 * -DOVERRIDE_APPLICATION_ID pair with their own desktop file, icon and
++	 * Wayland app-id instead of the stock org.gnome.Evolution one. */
++	g_set_prgname (APPLICATION_ID);
+ 
+ 	/* Pre-cache list of supported locales */
+ 	e_util_enum_supported_locales ();

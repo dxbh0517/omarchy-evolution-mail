@@ -1,0 +1,175 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:36:06 -0500
+Subject: [PATCH] message-list: three-line rows with an unread margin
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+In the vertical layout the message list uses a two-line composite cell
+(sender and date, then subject with an inline preview). Add a three-line
+variant behind the new message-list-three-line key (default true):
+
+  [dot] sender ............... [attachment] date
+        subject
+        one-line body preview
+
+Unread state moves from bold text to a dot in a fixed leading margin, so
+sender names stay aligned and unread rows do not change width. The dot
+uses dx-mail-unread-symbolic when the icon theme has it, otherwise the
+stock mail-unread-symbolic. Subject and preview are separate cells, so
+styling can treat the preview as secondary text, and strike-out for
+deleted or junk messages reaches the subject too.
+
+The two-line cell is unchanged when the key is off.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: PLAN.md §2 patch 6 (message-list; e-cell-vbox used as-is); DESIGN.md A4
+Patch-Name: message-list-three-line-rows-unread-margin
+---
+ data/org.gnome.evolution.mail.gschema.xml.in |   5 +
+ src/mail/message-list.c                      | 101 +++++++++++++++++++
+ 2 files changed, 106 insertions(+)
+
+diff --git a/data/org.gnome.evolution.mail.gschema.xml.in b/data/org.gnome.evolution.mail.gschema.xml.in
+index 484ea725c3997bd06d17c107425690e21ad361d0..d074340dda0a033c84557e9208d7a49951c05922 100644
+--- a/data/org.gnome.evolution.mail.gschema.xml.in
++++ b/data/org.gnome.evolution.mail.gschema.xml.in
+@@ -520,6 +520,11 @@
+       <_summary>Show mails in headers part of the message preview when name is available</_summary>
+       <_description>When set to false, the mail addresses which contain both the name and the email parts in headers like To/Cc/Bcc will be shown only with the name part, without the actual email, with the name made clickable.</_description>
+     </key>
++    <key name="message-list-three-line" type="b">
++      <default>true</default>
++      <_summary>Three-line rows in the vertical message list</_summary>
++      <_description>When the message list is beside the preview, show sender and date, subject, and a one-line preview on separate lines, with an unread dot in a leading margin. Change of this requires restart of the application.</_description>
++    </key>
+     <key name="side-bar-sections" type="b">
+       <default>true</default>
+       <_summary>Show accounts as sections in the folder side bar</_summary>
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 47fe32abfbdac0b110b3c127f0c6fba9b29e155e..5b81a61167cd5c11fc2c6432176c3d12e9f0deaf 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -2244,6 +2244,97 @@ filter_date (const gint64 *pdate)
+ 	return g_strdup (buf);
+ }
+ 
++/* Three-line composite cell for the vertical (side-by-side) layout:
++ *   [unread dot] sender ............ [attachment] date
++ *                subject (threaded)
++ *                body preview, one line
++ * The unread dot sits in a fixed leading margin so names stay aligned. */
++static ECell *
++create_three_line_composite_cell (gint col)
++{
++	static const gchar *unread_icons[] = {
++		NULL,			/* read: empty margin */
++		"mail-unread-symbolic"	/* unread */
++	};
++	ECell *cell_vbox, *cell_hbox, *cell_unread, *cell_from, *cell_attach, *cell_date;
++	ECell *cell_subject, *cell_preview, *cell_tree;
++
++	/* Prefer the distribution's dot icon when the theme ships one. */
++	if (gtk_icon_theme_has_icon (gtk_icon_theme_get_default (), "dx-mail-unread-symbolic"))
++		unread_icons[1] = "dx-mail-unread-symbolic";
++
++	cell_vbox = e_cell_vbox_new ();
++	cell_hbox = e_cell_hbox_new ();
++
++	cell_unread = e_cell_toggle_new (unread_icons, G_N_ELEMENTS (unread_icons));
++	cell_attach = e_cell_toggle_new (attachment_icons, G_N_ELEMENTS (attachment_icons));
++
++	cell_from = e_cell_text_new (NULL, GTK_JUSTIFY_LEFT);
++	g_object_set (
++		cell_from,
++		"bold-column", COL_UNREAD,
++		"italic-column", COL_ITALIC,
++		"color-column", COL_COLOUR,
++		NULL);
++
++	cell_date = e_cell_date_new (NULL, GTK_JUSTIFY_RIGHT);
++	e_cell_date_set_format_component (E_CELL_DATE (cell_date), "mail");
++	g_object_set (
++		cell_date,
++		"italic-column", COL_ITALIC,
++		"color-column", COL_COLOUR,
++		NULL);
++
++	cell_subject = e_cell_text_new (NULL, GTK_JUSTIFY_LEFT);
++	g_object_set (
++		cell_subject,
++		"italic-column", COL_ITALIC,
++		"color-column", COL_COLOUR,
++		NULL);
++
++	cell_preview = e_cell_text_new (NULL, GTK_JUSTIFY_LEFT);
++	g_object_set (
++		cell_preview,
++		"italic-column", COL_ITALIC,
++		NULL);
++
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_unread, COL_UNREAD, 4);
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_from, col, 66);
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_attach, COL_ATTACHMENT, 5);
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_date, COL_SENT, 25);
++
++	/* Thread expanders live on the first line, like the stock cell. */
++	cell_tree = e_cell_tree_new (TRUE, FALSE, cell_hbox);
++	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, col);
++	g_object_unref (cell_tree);
++
++	cell_tree = e_cell_tree_new (TRUE, TRUE, cell_subject);
++	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, COL_SUBJECT);
++	g_object_unref (cell_tree);
++
++	cell_tree = e_cell_tree_new (TRUE, TRUE, cell_preview);
++	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, COL_BODY_PREVIEW);
++	g_object_unref (cell_tree);
++
++	g_object_unref (cell_hbox);
++	g_object_unref (cell_unread);
++	g_object_unref (cell_attach);
++	g_object_unref (cell_from);
++	g_object_unref (cell_date);
++	g_object_unref (cell_subject);
++	g_object_unref (cell_preview);
++
++	/* Same keys as the two-line cell, plus the extra parts, so strike-out
++	 * and later styling can reach every text part. */
++	g_object_set_data (G_OBJECT (cell_vbox), "cell_date", cell_date);
++	g_object_set_data (G_OBJECT (cell_vbox), "cell_from", cell_from);
++	g_object_set_data (G_OBJECT (cell_vbox), "cell_subject", cell_subject);
++	g_object_set_data (G_OBJECT (cell_vbox), "cell_preview", cell_preview);
++	g_object_set_data (G_OBJECT (cell_vbox), "cell_unread", cell_unread);
++
++	return cell_vbox;
++}
++
+ static ECell *
+ create_composite_cell (GSettings *mail_settings,
+ 		       gint col)
+@@ -2259,6 +2350,9 @@ create_composite_cell (GSettings *mail_settings,
+ 	if (!show_email)
+ 		col = (col == COL_FROM) ? COL_SENDER : COL_RECIPIENTS;
+ 
++	if (g_settings_get_boolean (mail_settings, "message-list-three-line"))
++		return create_three_line_composite_cell (col);
++
+ 	cell_vbox = e_cell_vbox_new ();
+ 
+ 	cell_hbox = e_cell_hbox_new ();
+@@ -2338,6 +2432,13 @@ composite_cell_set_strike_col (ECell *cell,
+ 		"strikeout-column", strikeout_col,
+ 		"strikeout-color-column", strikeout_color_col,
+ 		NULL);
++
++	/* Only the three-line cell has a separate subject part. */
++	if (g_object_get_data (G_OBJECT (cell), "cell_subject"))
++		g_object_set (g_object_get_data (G_OBJECT (cell), "cell_subject"),
++			"strikeout-column", strikeout_col,
++			"strikeout-color-column", strikeout_color_col,
++			NULL);
+ }
+ 
+ static ETableExtras *

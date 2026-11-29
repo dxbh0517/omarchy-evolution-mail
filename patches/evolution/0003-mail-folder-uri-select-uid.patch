@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Sun, 29 Nov 2026 14:31:19 -0500
+Subject: [PATCH] mail: select a message from a folder:URI?uid=N URI
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+folder: URIs already select a folder in the mail view. Accept an optional
+uid query parameter: once the message list for that folder is built, the
+message with that UID is selected and shown in the reader. When the
+folder is already displayed the message is selected at once.
+
+The request runs after the reader and paned view restore their own
+selection, gives up after 60 seconds if the folder never loads, and does
+not fall back to another message when the UID is missing or filtered out.
+
+This gives notifications and other processes a stable way to open one
+message: evolution 'folder://<store-uid>/<folder>?uid=<uid>'.
+
+Upstream-Status: Pending
+Covers: PLAN.md §2 patch 3; CONTRACT App action (folder:URI?uid=N selects and shows message N)
+Patch-Name: mail-folder-uri-select-uid
+---
+ src/modules/mail/e-mail-shell-backend.c | 180 +++++++++++++++++++++++-
+ 1 file changed, 177 insertions(+), 3 deletions(-)
+
+diff --git a/src/modules/mail/e-mail-shell-backend.c b/src/modules/mail/e-mail-shell-backend.c
+index 55886c858e1860ab1cbe8eb20aaaa00565149e6a..72df236a9d275cceb5e0dbe10bc6f23e1d34160c 100644
+--- a/src/modules/mail/e-mail-shell-backend.c
++++ b/src/modules/mail/e-mail-shell-backend.c
+@@ -486,20 +486,180 @@ mail_shell_backend_get_mail_window (EShell *shell)
+ 	return E_SHELL_WINDOW (e_shell_create_shell_window (shell, "mail"));
+ }
+ 
++/* Pending "select this message once the folder is loaded" request,
++ * created by folder:URI?uid=N URIs. */
++typedef struct _SelectUidData {
++	CamelSession *session;
++	gchar *folder_uri;
++	gchar *uid;
++	guint timeout_id;
++	gulong handler_id;
++	GWeakRef message_list;
++} SelectUidData;
++
++static void
++select_uid_data_free (gpointer ptr)
++{
++	SelectUidData *sud = ptr;
++
++	if (sud) {
++		if (sud->timeout_id)
++			g_source_remove (sud->timeout_id);
++		g_clear_object (&sud->session);
++		g_weak_ref_clear (&sud->message_list);
++		g_free (sud->folder_uri);
++		g_free (sud->uid);
++		g_free (sud);
++	}
++}
++
++static gboolean
++mail_shell_backend_message_list_shows_folder (MessageList *message_list,
++					      CamelSession *session,
++					      const gchar *folder_uri)
++{
++	CamelFolder *folder;
++	gchar *current_uri;
++	gboolean same;
++
++	folder = message_list_ref_folder (message_list);
++	if (!folder)
++		return FALSE;
++
++	current_uri = e_mail_folder_uri_from_folder (folder);
++	same = e_mail_folder_uri_equal (session, current_uri, folder_uri);
++
++	g_free (current_uri);
++	g_object_unref (folder);
++
++	return same;
++}
++
++static void
++mail_shell_backend_select_uid_disconnect (SelectUidData *sud)
++{
++	MessageList *message_list;
++
++	message_list = g_weak_ref_get (&sud->message_list);
++
++	/* Frees 'sud' through the closure's destroy notify. */
++	if (message_list) {
++		g_signal_handler_disconnect (message_list, sud->handler_id);
++		g_object_unref (message_list);
++	}
++}
++
++static void
++mail_shell_backend_select_uid_built_cb (MessageList *message_list,
++					gpointer user_data)
++{
++	SelectUidData *sud = user_data;
++
++	if (!mail_shell_backend_message_list_shows_folder (message_list, sud->session, sud->folder_uri))
++		return;
++
++	message_list_select_uid (message_list, sud->uid, FALSE);
++
++	mail_shell_backend_select_uid_disconnect (sud);
++}
++
++static gboolean
++mail_shell_backend_select_uid_timeout_cb (gpointer user_data)
++{
++	SelectUidData *sud = user_data;
++
++	sud->timeout_id = 0;
++	mail_shell_backend_select_uid_disconnect (sud);
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++mail_shell_backend_select_uid_when_built (EMailReader *reader,
++					  CamelSession *session,
++					  const gchar *folder_uri,
++					  const gchar *uid)
++{
++	MessageList *message_list;
++	SelectUidData *sud;
++
++	message_list = MESSAGE_LIST (e_mail_reader_get_message_list (reader));
++
++	/* Folder already shown: select now (message_list_select_uid()
++	 * itself defers while a regeneration is running). */
++	if (mail_shell_backend_message_list_shows_folder (message_list, session, folder_uri)) {
++		message_list_select_uid (message_list, uid, FALSE);
++		return;
++	}
++
++	sud = g_new0 (SelectUidData, 1);
++	sud->session = g_object_ref (session);
++	sud->folder_uri = g_strdup (folder_uri);
++	sud->uid = g_strdup (uid);
++	g_weak_ref_init (&sud->message_list, message_list);
++
++	/* Run after the reader and the paned view restored their own
++	 * selection, so the requested message wins. */
++	sud->handler_id = g_signal_connect_data (
++		message_list, "message-list-built",
++		G_CALLBACK (mail_shell_backend_select_uid_built_cb),
++		sud, (GClosureNotify) select_uid_data_free, G_CONNECT_AFTER);
++
++	/* Give up when the folder never loads. */
++	sud->timeout_id = e_named_timeout_add_seconds (
++		60, mail_shell_backend_select_uid_timeout_cb, sud);
++}
++
++/* Splits "folder:URI?uid=N" into "folder:URI" and "N". Returns a new
++ * string; *out_uid is NULL when there is no uid parameter. */
++static gchar *
++mail_shell_backend_split_uid_query (const gchar *uri,
++				    gchar **out_uid)
++{
++	GHashTable *params;
++	const gchar *query;
++
++	*out_uid = NULL;
++
++	query = strrchr (uri, '?');
++	if (!query)
++		return g_strdup (uri);
++
++	params = g_uri_parse_params (query + 1, -1, "&", G_URI_PARAMS_NONE, NULL);
++	if (params) {
++		const gchar *uid = g_hash_table_lookup (params, "uid");
++
++		if (uid && *uid)
++			*out_uid = g_strdup (uid);
++
++		g_hash_table_unref (params);
++	}
++
++	if (!*out_uid)
++		return g_strdup (uri);
++
++	return g_strndup (uri, query - uri);
++}
++
+ static void
+ mail_shell_backend_select_folder_uri (EMailShellBackend *mail_shell_backend,
+ 				      const gchar *in_uri)
+ {
++	gchar *select_uid = NULL;
+ 	EMailSession *mail_session;
+ 	CamelSession *session;
+ 	CamelStore *store = NULL;
+ 	gchar *decoded_uri = NULL;
+ 	gchar *folder_uri = NULL;
+-	const gchar *uri = in_uri;
++	gchar *plain_uri;
++	const gchar *uri;
+ 
+ 	g_return_if_fail (E_IS_MAIL_SHELL_BACKEND (mail_shell_backend));
+-	g_return_if_fail (uri != NULL);
+-	g_return_if_fail (g_str_has_prefix (uri, "folder:"));
++	g_return_if_fail (in_uri != NULL);
++	g_return_if_fail (g_str_has_prefix (in_uri, "folder:"));
++
++	plain_uri = mail_shell_backend_split_uid_query (in_uri, &select_uid);
++	uri = plain_uri;
+ 
+ 	mail_session = e_mail_backend_get_session (E_MAIL_BACKEND (mail_shell_backend));
+ 	session = CAMEL_SESSION (mail_session);
+@@ -540,6 +700,18 @@ mail_shell_backend_select_folder_uri (EMailShellBackend *mail_shell_backend,
+ 				folder_tree = e_mail_shell_sidebar_get_folder_tree (E_MAIL_SHELL_SIDEBAR (shell_sidebar));
+ 
+ 				em_folder_tree_set_selected (folder_tree, folder_uri ? folder_uri : uri, FALSE);
++
++				if (select_uid) {
++					EShellContent *shell_content;
++					EMailView *mail_view;
++
++					shell_content = e_shell_view_get_shell_content (shell_view);
++					mail_view = e_mail_shell_content_get_mail_view (E_MAIL_SHELL_CONTENT (shell_content));
++
++					mail_shell_backend_select_uid_when_built (
++						E_MAIL_READER (mail_view), session,
++						folder_uri ? folder_uri : uri, select_uid);
++				}
+ 			}
+ 
+ 			gtk_window_present (GTK_WINDOW (window));
+@@ -549,6 +721,8 @@ mail_shell_backend_select_folder_uri (EMailShellBackend *mail_shell_backend,
+ 	g_clear_object (&store);
+ 	g_free (decoded_uri);
+ 	g_free (folder_uri);
++	g_free (plain_uri);
++	g_free (select_uid);
+ }
+ 
+ static void
