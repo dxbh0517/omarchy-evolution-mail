@@ -1,0 +1,15 @@
+From: Newsletter <news@example.invalid>
+To: Test User <test@example.invalid>
+Subject: Remote image test
+Date: Sun, 29 Nov 2026 13:55:00 +0000
+Message-ID: <dxbh-remote-image@example.invalid>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html>
+<html><body>
+<p>Synthetic newsletter for tests/integration/image_domain.sh.</p>
+<p><img src="http://cdn.example.test/pixel.png?dxbh=image-domain" width="1" height="1" alt="pixel"></p>
+<p><img src="http://img.example.test/logo.png?dxbh=image-domain" width="1" height="1" alt="logo"></p>
+</body></html>

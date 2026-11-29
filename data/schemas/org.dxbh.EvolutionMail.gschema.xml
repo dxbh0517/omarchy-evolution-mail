@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+<!-- Settings for Evolution Mail on Omarchy (docs/CONTRACT.md "GSettings keys").
+     One store, two writers: the bar panel (evolution-mail-ctl prefs set) and
+     the module's Appearance page. Both watch for changes; nothing copies. -->
+<schemalist gettext-domain="evolution">
+  <enum id="org.dxbh.EvolutionMail.Theme">
+    <value nick="auto" value="0"/>
+    <value nick="daylight" value="1"/>
+    <value nick="nightfall" value="2"/>
+    <value nick="graphite" value="3"/>
+    <value nick="sandstone" value="4"/>
+  </enum>
+  <enum id="org.dxbh.EvolutionMail.AccentSource">
+    <value nick="omarchy" value="0"/>
+    <value nick="custom" value="1"/>
+  </enum>
+  <enum id="org.dxbh.EvolutionMail.Density">
+    <value nick="compact" value="0"/>
+    <value nick="standard" value="1"/>
+    <value nick="comfortable" value="2"/>
+  </enum>
+
+  <schema id="org.dxbh.EvolutionMail" path="/org/dxbh/evolution-mail/">
+    <key name="theme" enum="org.dxbh.EvolutionMail.Theme">
+      <default>'auto'</default>
+      <summary>Mail theme</summary>
+      <description>Palette for the mail window. "auto" picks daylight or nightfall from omarchy-color-scheme.</description>
+    </key>
+    <key name="accent-source" enum="org.dxbh.EvolutionMail.AccentSource">
+      <default>'omarchy'</default>
+      <summary>Where the accent colour comes from</summary>
+      <description>"omarchy" uses omarchy-accent (the Omarchy theme accent); "custom" uses accent-custom.</description>
+    </key>
+    <key name="accent-custom" type="s">
+      <default>''</default>
+      <summary>Custom accent colour</summary>
+      <description>A #rrggbb colour used when accent-source is "custom". Empty or invalid keeps the theme accent.</description>
+    </key>
+    <key name="omarchy-accent" type="s">
+      <default>''</default>
+      <summary>Omarchy accent colour (mirrored)</summary>
+      <description>Written by the bar plugin Service from the Omarchy theme. Not meant to be edited by hand.</description>
+    </key>
+    <key name="omarchy-mono-font" type="s">
+      <default>''</default>
+      <summary>Omarchy monospace font (mirrored)</summary>
+      <description>Written by the bar plugin Service from the Omarchy font. Used when mono-font is empty.</description>
+    </key>
+    <key name="omarchy-color-scheme" type="s">
+      <default>'default'</default>
+      <summary>Desktop colour scheme (mirrored)</summary>
+      <description>Mirror of org.gnome.desktop.interface color-scheme: "default", "prefer-light" or "prefer-dark". Drives theme "auto".</description>
+    </key>
+    <key name="ui-font" type="s">
+      <default>''</default>
+      <summary>Interface font family</summary>
+      <description>Font family for the mail window. Empty follows the system sans.</description>
+    </key>
+    <key name="mono-font" type="s">
+      <default>''</default>
+      <summary>Monospace font family</summary>
+      <description>Font family for monospace text. Empty follows omarchy-mono-font.</description>
+    </key>
+    <key name="density" enum="org.dxbh.EvolutionMail.Density">
+      <default>'standard'</default>
+      <summary>Row density</summary>
+      <description>Spacing of the message list and sidebar rows. Applied as .dx-density-compact or .dx-density-comfortable on each window; "standard" adds no class.</description>
+    </key>
+    <key name="keep-running" type="b">
+      <default>true</default>
+      <summary>Keep running in the background</summary>
+      <description>Closing the last window hides it and mail keeps arriving (EShell:keep-running).</description>
+    </key>
+    <key name="notify-sound" type="b">
+      <default>true</default>
+      <summary>Play a sound for new mail</summary>
+    </key>
+    <key name="notify-sound-name" type="s">
+      <default>'message-new-email'</default>
+      <summary>Sound theme event for new mail</summary>
+      <description>A freedesktop sound theme event id played through libcanberra.</description>
+    </key>
+    <key name="bar-show-preview" type="b">
+      <default>true</default>
+      <summary>Show sender and subject in the bar panel</summary>
+      <description>When false, state.json carries no recent messages, so the bar shows counts only.</description>
+    </key>
+  </schema>
+</schemalist>
