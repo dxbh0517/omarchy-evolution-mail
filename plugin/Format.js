@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+//
+// Text the bar and panel show. Pure functions; covered by tests/qml.
+.pragma library
+
+// Nerd Font glyphs (nf-md-email / email_outline / email_alert_outline).
+var GLYPH_UNREAD = "\u{F01EE}"
+var GLYPH_IDLE = "\u{F01F0}"
+var GLYPH_ALERT = "\u{F0D42}"
+
+// Theme previews for ThemePicker: window background, text and default accent
+// copied from data/themes/<name>.css (S4). make lint-s5 checks they still match.
+var THEME_PREVIEWS = {
+  daylight:  { label: "Daylight",  dark: false, bg: "#f5f5f7", fg: "#1d1d1f", accent: "#0068d6" },
+  nightfall: { label: "Nightfall", dark: true,  bg: "#18181a", fg: "#f5f5f7", accent: "#2a72e0" },
+  graphite:  { label: "Graphite",  dark: true,  bg: "#0b0b0b", fg: "#ffffff", accent: "#d9d9d9" },
+  sandstone: { label: "Sandstone", dark: false, bg: "#f4ede1", fg: "#2b2621", accent: "#a14b1d" }
+}
+
+function badgeText(count) {
+  var n = Number(count)
+  if (!isFinite(n) || n <= 0) return ""
+  return n > 99 ? "99+" : String(Math.floor(n))
+}
+
+function glyphFor(state) {
+  if (state === "unread") return GLYPH_UNREAD
+  if (state === "error") return GLYPH_ALERT
+  return GLYPH_IDLE
+}
+
+function tooltipFor(state, unread, step) {
+  switch (state) {
+  case "setup": return "Mail — set up Evolution Mail"
+  case "building": return step ? "Mail — building: " + step : "Mail — building"
+  case "unread": return unread === 1 ? "1 unread message" : badgeText(unread) + " unread messages"
+  case "stopped": return "Mail — not running"
+  case "error": return "Mail — needs attention"
+  default: return "Mail — no unread messages"
+  }
+}
+
+function stateTitle(state, unread) {
+  switch (state) {
+  case "setup": return "Set up Mail"
+  case "building": return "Setting up Mail"
+  case "unread": return unread === 1 ? "1 unread" : badgeText(unread) + " unread"
+  case "stopped": return "Mail is closed"
+  case "error": return "Mail needs attention"
+  default: return "No unread mail"
+  }
+}
+
+// "Ada Lovelace <ada@example.org>" → "Ada Lovelace"; bare address stays.
+function senderName(from) {
+  var s = String(from || "").trim()
+  if (s === "") return "Unknown sender"
+  var m = /^"?([^"<]*?)"?\s*<([^>]+)>$/.exec(s)
+  if (m) return m[1].trim() !== "" ? m[1].trim() : m[2].trim()
+  return s
+}
+
+function subjectOrPlaceholder(subject) {
+  var s = String(subject || "").trim()
+  return s === "" ? "(no subject)" : s
+}
+
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+// Short Apple Mail–style time: "now", "12m", "3h", "Yesterday", "Nov 27".
+function relativeTime(iso, nowMs) {
+  var t = Date.parse(iso)
+  if (!isFinite(t)) return ""
+  var now = typeof nowMs === "number" ? nowMs : Date.now()
+  var diff = Math.max(0, now - t)
+  var min = Math.floor(diff / 60000)
+  if (min < 1) return "now"
+  if (min < 60) return min + "m"
+  var hours = Math.floor(min / 60)
+  if (hours < 24) return hours + "h"
+  if (hours < 48) return "Yesterday"
+  var d = new Date(t)
+  return MONTHS[d.getUTCMonth()] + " " + d.getUTCDate()
+}
+
+function accountsSummary(accounts) {
+  if (!accounts || accounts.length === 0) return ""
+  var parts = []
+  for (var i = 0; i < accounts.length; i++) {
+    var a = accounts[i]
+    if (a && a.unread > 0) parts.push((a.name || "Account") + " " + badgeText(a.unread))
+  }
+  return parts.join(" · ")
+}

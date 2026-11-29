@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "running": true,
+  "pid": 4242,
+  "updatedAt": "2026-11-29T13:50:00Z",
+  "unreadTotal": 3,
+  "accounts": [
+    { "uid": "acct-work", "name": "Work", "unread": 2 },
+    { "uid": "acct-home", "name": "Home", "unread": 1 }
+  ],
+  "recent": [
+    { "folderUri": "folder://acct-work/INBOX", "uid": "101", "messageId": "<a1@example.test>",
+      "from": "Ada Lovelace <ada@example.test>", "subject": "Analytical engine notes", "date": "2026-11-29T13:49:00Z" },
+    { "folderUri": "folder://acct-work/INBOX", "uid": "102", "messageId": "<a2@example.test>",
+      "from": "grace@example.test", "subject": "", "date": "2026-11-29T11:00:00Z" },
+    { "folderUri": "folder://acct-home/INBOX", "uid": "7", "messageId": "<h7@example.test>",
+      "from": "\"Linus\" <linus@example.test>", "subject": "Dinner on Friday?", "date": "2026-11-27T19:30:00Z" }
+  ]
+}

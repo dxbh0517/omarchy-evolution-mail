@@ -1,0 +1,10 @@
+{ "schema": 1, "running": true, "pid": 1, "unreadTotal": 7, "accounts": [],
+  "recent": [
+    { "folderUri": "folder://a/INBOX", "uid": "1", "from": "a@x.test", "subject": "1", "date": "2026-11-29T13:00:00Z" },
+    { "folderUri": "folder://a/INBOX", "uid": "2", "from": "a@x.test", "subject": "2", "date": "2026-11-29T13:00:00Z" },
+    { "folderUri": "", "uid": "3", "from": "dropped: no folder", "subject": "3", "date": "" },
+    { "folderUri": "folder://a/INBOX", "uid": "4", "from": "a@x.test", "subject": "4", "date": "2026-11-29T13:00:00Z" },
+    { "folderUri": "folder://a/INBOX", "uid": "5", "from": "a@x.test", "subject": "5", "date": "2026-11-29T13:00:00Z" },
+    { "folderUri": "folder://a/INBOX", "uid": "6", "from": "a@x.test", "subject": "6", "date": "2026-11-29T13:00:00Z" },
+    { "folderUri": "folder://a/INBOX", "uid": "7", "from": "a@x.test", "subject": "7", "date": "2026-11-29T13:00:00Z" }
+  ] }
