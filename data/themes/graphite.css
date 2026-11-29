@@ -1,0 +1,41 @@
+/* graphite — dark. Low-chroma, high-contrast dark: near-black surfaces, silver accent. */
+/* SPDX-License-Identifier: MIT */
+/* Palette only: @define-color lines. Rules live in base.css. Token list: docs/DESIGN.md. */
+
+/* Surfaces */
+@define-color dx_window_bg #0b0b0b;
+@define-color dx_view_bg #111111;
+@define-color dx_sidebar_bg #181818;
+@define-color dx_rail_bg #0b0b0b;
+@define-color dx_raised_bg #1f1f1f;
+@define-color dx_hover_bg #262626;
+@define-color dx_selected_bg #3d3d3d;
+
+/* Text */
+@define-color dx_text #ffffff;
+@define-color dx_text_secondary #bdbdbd;
+@define-color dx_selected_fg #ffffff;
+@define-color dx_link #e6e6e6;
+
+/* Lines */
+@define-color dx_border #4a4a4a;
+@define-color dx_separator #2a2a2a;
+
+/* Accent (default; a second provider overrides dx_accent / dx_on_accent) */
+@define-color dx_accent #d9d9d9;
+@define-color dx_on_accent #000000;
+@define-color dx_focus_ring #ffffff;
+@define-color dx_unread #f0f0f0;
+
+/* Status */
+@define-color dx_danger #ff7a70;
+@define-color dx_on_danger #000000;
+@define-color dx_warning #ffd166;
+@define-color dx_success #7ee2a0;
+@define-color dx_flag #ffb36b;
+
+/* Overlays */
+@define-color dx_tooltip_bg #f2f2f2;
+@define-color dx_tooltip_fg #111111;
+@define-color dx_scrollbar #7a7a7a;
+@define-color dx_shadow rgba(0,0,0,0.6);

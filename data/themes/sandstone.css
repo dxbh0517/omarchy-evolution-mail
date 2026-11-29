@@ -1,0 +1,41 @@
+/* sandstone — light. Warm paper light: cream surfaces, terracotta accent. */
+/* SPDX-License-Identifier: MIT */
+/* Palette only: @define-color lines. Rules live in base.css. Token list: docs/DESIGN.md. */
+
+/* Surfaces */
+@define-color dx_window_bg #f4ede1;
+@define-color dx_view_bg #fffcf6;
+@define-color dx_sidebar_bg #f4ede1;
+@define-color dx_rail_bg #ebe2d3;
+@define-color dx_raised_bg #fdf8ef;
+@define-color dx_hover_bg #efe6d7;
+@define-color dx_selected_bg #e6dccb;
+
+/* Text */
+@define-color dx_text #2b2621;
+@define-color dx_text_secondary #62584e;
+@define-color dx_selected_fg #2b2621;
+@define-color dx_link #97461b;
+
+/* Lines */
+@define-color dx_border #ddd2c2;
+@define-color dx_separator #ebe3d6;
+
+/* Accent (default; a second provider overrides dx_accent / dx_on_accent) */
+@define-color dx_accent #a14b1d;
+@define-color dx_on_accent #ffffff;
+@define-color dx_focus_ring #a14b1d;
+@define-color dx_unread #a14b1d;
+
+/* Status */
+@define-color dx_danger #b3261e;
+@define-color dx_on_danger #ffffff;
+@define-color dx_warning #7d5700;
+@define-color dx_success #2f6b3a;
+@define-color dx_flag #b5531a;
+
+/* Overlays */
+@define-color dx_tooltip_bg #2b2621;
+@define-color dx_tooltip_fg #fffcf6;
+@define-color dx_scrollbar #a89a87;
+@define-color dx_shadow rgba(60,40,20,0.14);
