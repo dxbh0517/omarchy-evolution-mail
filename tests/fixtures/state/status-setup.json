@@ -1,0 +1,3 @@
+{ "installed": false, "state": "setup", "lockhash": "abc", "installedLockhash": null,
+  "rebuildAvailable": false, "running": false, "unreadTotal": 0,
+  "prefix": "/home/test/.local/opt/dxbh-evolution-mail/current", "stateFile": "/run/user/1000/dxbh-evolution-mail/state.json" }

@@ -1,0 +1,13 @@
+org.dxbh.EvolutionMail theme 'auto'
+org.dxbh.EvolutionMail accent-source 'omarchy'
+org.dxbh.EvolutionMail accent-custom ''
+org.dxbh.EvolutionMail omarchy-accent '#66ccaa'
+org.dxbh.EvolutionMail omarchy-mono-font 'Old Mono'
+org.dxbh.EvolutionMail omarchy-color-scheme 'prefer-dark'
+org.dxbh.EvolutionMail ui-font ''
+org.dxbh.EvolutionMail mono-font ''
+org.dxbh.EvolutionMail density 'comfortable'
+org.dxbh.EvolutionMail keep-running true
+org.dxbh.EvolutionMail notify-sound true
+org.dxbh.EvolutionMail notify-sound-name 'message-new-email'
+org.dxbh.EvolutionMail bar-show-preview true
