@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Runs tests/shell/test_*.sh, each in its own process and sandbox (temp
+# HOME, no systemd, no dconf). Usage: tests/shell/run [PATTERN]
+set -uo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+pattern="${1:-}"
+failed=()
+for t in "$here"/test_*.sh; do
+  name="$(basename "$t" .sh)"
+  [[ -z "$pattern" || "$name" == *"$pattern"* ]] || continue
+  echo "--- $name"
+  if ! bash "$t"; then
+    failed+=("$name")
+  fi
+done
+if ((${#failed[@]})); then
+  echo "shell tests FAILED: ${failed[*]}"
+  exit 1
+fi
+echo "shell tests passed"

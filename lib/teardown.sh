@@ -1,0 +1,194 @@
+# shellcheck shell=bash
+# SPDX-License-Identifier: MIT
+#
+# Teardown: stop our units, remove every inventoried path (files only while
+# their checksum still matches), our namespaced dirs, our dconf path, and the
+# state dir (with the reaper bundle) last. Mail data, the keyring and
+# /org/gnome/evolution are never touched.
+#
+# Shared by `evolution-mail-ctl teardown` and the reaper bundle, so it only
+# uses variables from dx_paths_env and functions from log.sh/inventory.sh.
+
+# True when PATH is something teardown may delete.
+dx_td_allowed() {
+  local p="$1" nt root inside=0
+  [[ "$p" == /* ]] || return 1
+  for root in "${DX_ALLOWED_ROOTS[@]}"; do
+    [[ "$p" == "$root"/* ]] && inside=1
+  done
+  ((inside)) || return 1
+  case "$p/" in */../*|*/./*|*//*) return 1 ;; esac
+  for nt in "${DX_NEVER_TOUCH[@]}"; do
+    # Inside a protected tree, or a parent of one.
+    [[ "$p" == "$nt" || "$p" == "$nt"/* || "$nt" == "$p"/* ]] && return 1
+  done
+  return 0
+}
+
+# Directories are only removed when one path component carries our name.
+dx_td_dir_allowed() {
+  dx_td_allowed "$1" || return 1
+  [[ "$1" == *"/dxbh-evolution-mail"* ]]
+}
+
+_dx_td_say() { printf '%-8s %s\n' "$1" "$2"; }
+
+_dx_td_rm() {
+  # _dx_td_rm MODE KIND PATH
+  local mode="$1" kind="$2" p="$3"
+  if [[ "$mode" == apply ]]; then
+    if [[ "$kind" == dir ]]; then rm -rf -- "$p"; else rm -f -- "$p"; fi
+    _dx_td_say removed "$p"
+  else
+    _dx_td_say remove "$p"
+  fi
+}
+
+_dx_td_units() {
+  local mode="$1" u
+  local ours=(dxbh-evolution-mail.service dxbh-evolution-mail-reaper.path)
+  if [[ "$mode" != apply ]]; then
+    for u in "${ours[@]}" "${DX_EDS_UNITS[@]}"; do _dx_td_say stop "$u"; done
+    return 0
+  fi
+  dx_no_systemd && return 0
+  systemctl --user disable --now "${ours[@]}" >/dev/null 2>&1 || true
+  # EDS daemons may be running from our prefix; stop them before it goes.
+  systemctl --user stop "${DX_EDS_UNITS[@]}" >/dev/null 2>&1 || true
+}
+
+_dx_td_reload() {
+  dx_no_systemd || systemctl --user daemon-reload >/dev/null 2>&1 || true
+  if [[ "${DXBH_EVOLUTION_MAIL_NO_SYSTEMD:-0}" != 1 ]] && dx_have gdbus; then
+    gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+      --method org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
+  fi
+}
+
+# dx_teardown MODE [INVENTORY] — MODE is dry or apply. Returns 0; prints one
+# line per path. Files edited since install are reported as "kept".
+dx_teardown() {
+  local mode="$1" inv="${2:-$DX_INVENTORY}"
+  local type path sha target kept=0
+  local -a rows=()
+
+  _dx_td_units "$mode"
+
+  if [[ -s "$inv" ]]; then
+    mapfile -t rows < <(dx_inv_entries "$inv")
+  fi
+
+  local i
+  for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
+    IFS=$'\t' read -r type path sha target <<<"${rows[i]}"
+    if ! dx_td_allowed "$path"; then
+      _dx_td_say refused "$path"
+      continue
+    fi
+    case "$type" in
+      file)
+        if [[ -L "$path" || ! -e "$path" ]]; then
+          [[ -L "$path" ]] && _dx_td_say kept "$path (replaced by a link)" && kept=$((kept + 1))
+          continue
+        fi
+        if [[ "$(dx_sha256 "$path")" == "$sha" ]]; then
+          _dx_td_rm "$mode" file "$path"
+        else
+          _dx_td_say kept "$path (modified since install)"
+          kept=$((kept + 1))
+        fi
+        ;;
+      link)
+        if [[ -L "$path" ]]; then
+          if [[ -z "$target" || "$(readlink "$path")" == "$target" ]]; then
+            _dx_td_rm "$mode" link "$path"
+          else
+            _dx_td_say kept "$path (link retargeted since install)"
+            kept=$((kept + 1))
+          fi
+        fi
+        ;;
+      dir)
+        if [[ -d "$path" ]]; then
+          if dx_td_dir_allowed "$path"; then
+            _dx_td_rm "$mode" dir "$path"
+          elif [[ -z "$(ls -A "$path" 2>/dev/null)" ]] || [[ "$mode" != apply ]]; then
+            # Not namespaced (e.g. a unit drop-in dir): only removed once empty.
+            if [[ "$mode" == apply ]]; then
+              rmdir -- "$path" 2>/dev/null && _dx_td_say removed "$path"
+            else
+              _dx_td_say rmdir "$path (if empty)"
+            fi
+          else
+            _dx_td_say kept "$path (not empty, not ours)"
+          fi
+        fi
+        ;;
+    esac
+  done
+
+  # Our namespaced trees, even if a crash kept them out of install.json.
+  local d
+  for d in "$DX_OPT_ROOT" "$DX_SRC_DIR" "$DX_CACHE_DIR" "$DX_RUNTIME_STATE_DIR"; do
+    [[ -e "$d" ]] || continue
+    if [[ "$d" == "$DX_RUNTIME_STATE_DIR" ]]; then
+      # Runtime dir lives outside HOME; only accept our exact names.
+      case "$(basename "$d")" in
+        dxbh-evolution-mail|dxbh-evolution-mail-test-*) _dx_td_rm "$mode" dir "$d" ;;
+        *) _dx_td_say refused "$d" ;;
+      esac
+    elif dx_td_dir_allowed "$d"; then
+      _dx_td_rm "$mode" dir "$d"
+    fi
+  done
+
+  if [[ "$mode" == apply ]]; then
+    if ! dx_no_dconf; then
+      dconf reset -f /org/dxbh/evolution-mail/ >/dev/null 2>&1 || true
+      _dx_td_say reset "dconf /org/dxbh/evolution-mail/"
+    fi
+    _dx_td_reload
+  else
+    _dx_td_say reset "dconf /org/dxbh/evolution-mail/"
+  fi
+
+  # State dir (install.json + reaper bundle) goes last.
+  if [[ -d "$DX_STATE_DIR" ]] && dx_td_dir_allowed "$DX_STATE_DIR"; then
+    _dx_td_rm "$mode" dir "$DX_STATE_DIR"
+  fi
+
+  if ((kept > 0)); then
+    dx_warn "$kept file(s) kept because they changed after install"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Reaper: tear down once the plugin folder is gone (PLAN §8.A).
+
+# The plugin is present while its folder still holds our manifest. A folder
+# renamed to .<id>.bak.* (non-git remove) no longer counts.
+dx_reap_plugin_present() {
+  [[ -f "$DX_PLUGIN_DIR/manifest.json" ]] \
+    && grep -q '"dxbh.evolution-mail"' "$DX_PLUGIN_DIR/manifest.json"
+}
+
+# dx_reap [BUNDLE_INVENTORY] — debounce, re-check, then teardown.
+dx_reap() {
+  local bundle_inv="${1:-}" debounce="${DXBH_EVOLUTION_MAIL_REAP_DEBOUNCE:-3}" inv
+  if dx_reap_plugin_present; then
+    printf 'reap: plugin present at %s; nothing to do\n' "$DX_PLUGIN_DIR"
+    return 0
+  fi
+  # `omarchy plugin update` never removes the folder, but a fast remove+add
+  # might; wait and look again before deleting anything.
+  sleep "$debounce"
+  if dx_reap_plugin_present; then
+    printf 'reap: plugin came back at %s; nothing to do\n' "$DX_PLUGIN_DIR"
+    return 0
+  fi
+  inv="$DX_INVENTORY"
+  [[ -s "$inv" ]] || inv="$bundle_inv"
+  printf 'reap: plugin folder %s is gone; tearing down\n' "$DX_PLUGIN_DIR"
+  dx_teardown apply "$inv"
+}

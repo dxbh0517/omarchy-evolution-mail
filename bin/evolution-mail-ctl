@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# evolution-mail-ctl — bootstrap and lifecycle for the dxbh.evolution-mail
+# Omarchy plugin. Interfaces and exit codes: docs/CONTRACT.md.
+set -euo pipefail
+
+DX_REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+
+# shellcheck source=../lib/log.sh
+. "$DX_REPO/lib/log.sh"
+# shellcheck source=../lib/paths.sh
+. "$DX_REPO/lib/paths.sh"
+# shellcheck source=../lib/lock.sh
+. "$DX_REPO/lib/lock.sh"
+# shellcheck source=../lib/inventory.sh
+. "$DX_REPO/lib/inventory.sh"
+# shellcheck source=../lib/fetch.sh
+. "$DX_REPO/lib/fetch.sh"
+# shellcheck source=../lib/patch.sh
+. "$DX_REPO/lib/patch.sh"
+# shellcheck source=../lib/build.sh
+. "$DX_REPO/lib/build.sh"
+# shellcheck source=../lib/units.sh
+. "$DX_REPO/lib/units.sh"
+# shellcheck source=../lib/teardown.sh
+. "$DX_REPO/lib/teardown.sh"
+
+dx_paths_init
+
+DX_PREF_KEYS=(theme accent-source accent-custom omarchy-accent omarchy-mono-font
+  omarchy-color-scheme ui-font mono-font density keep-running notify-sound
+  notify-sound-name bar-show-preview)
+
+usage() {
+  cat <<'EOF'
+Usage: evolution-mail-ctl <command> [options]
+
+Setup and lifecycle
+  status [--json]                       What is installed and running
+  doctor [--json] [--with-tests] [--unmask-eds --yes]
+                                        Check deps, EDS masks, versions, display
+  bootstrap [--with-tests] [--jobs N] [--unmask-eds --yes]
+                                        deps check → fetch → patch → build → activate
+  deps [--with-tests] [--install]       List (or install) missing packages
+  fetch                                 Download and sha256-verify the tarballs
+  patch                                 Unpack and apply patches/<component>/series
+  build [--component C] [--jobs N] [--with-tests]
+  activate                              Switch `current` to the built prefix, write units
+  rollback                              Switch back to the previous prefix
+  teardown [--yes]                      Remove everything we installed (dry run without --yes)
+  reap                                  Teardown if the plugin folder is gone
+  patches-check                         `git apply --check` every series on pristine sources
+
+Using mail
+  open | compose [mailto:URI] | check-mail
+  open-message --folder-uri URI --uid UID
+  prefs list | prefs get KEY | prefs set KEY VALUE
+
+Developer (DXBH_EVOLUTION_MAIL_DEV=1)
+  dev lockhash | dev paths | dev render TEMPLATE | dev simulate-new-mail EML
+
+Exit codes: 0 ok, 2 needs deps, 3 build failed, 4 version skew,
+5 masked EDS units, 6 conflict with packaged Evolution, 7 UI tests skipped (no display).
+EOF
+}
+
+# Serialise mutating commands.
+take_lock() {
+  dx_have flock || return 0
+  mkdir -p "$DX_CACHE_DIR"
+  exec 9>"$DX_CACHE_DIR/.ctl.lock"
+  flock -w 30 9 || dx_die "$DX_EXIT_ERROR" "another evolution-mail-ctl is running"
+}
+
+json_lines() { jq -R . | jq -s .; }
+
+# ---------------------------------------------------------------------------
+# doctor / status
+
+doctor_json() {
+  local with_tests="$1" deps masks versions hash installed display packaged rc=0
+  local missing_n masks_n skew=false
+  deps="$(dx_deps_scan "$with_tests" | jq -R 'split("\t") | {status: .[0], kind: .[1], name: .[2], package: .[3], component: .[4]}' | jq -s .)"
+  masks="$(dx_masked_units | jq -R 'split("\t") | {unit: .[0], kind: .[1], path: .[2]}' | jq -s .)"
+  versions="$(dx_installed_versions | jq -R 'split(" ") | {(.[0]): .[1]}' | jq -s 'add // {}')"
+  hash="$(dx_lockhash)"
+  installed="$(dx_installed_lockhash)"
+  display="$(dx_display_mode)"
+  packaged=false
+  [[ -x /usr/bin/evolution ]] && packaged=true
+
+  missing_n="$(jq '[.[] | select(.status == "missing")] | length' <<<"$deps")"
+  masks_n="$(jq 'length' <<<"$masks")"
+  if [[ "$(jq --arg v "$(dx_lock_version)" '[.[]] | length > 0 and any(. != $v)' <<<"$versions")" == true ]]; then
+    skew=true
+  fi
+  if ((missing_n > 0)); then rc=$DX_EXIT_DEPS
+  elif ((masks_n > 0)); then rc=$DX_EXIT_MASKED
+  elif [[ "$skew" == true ]]; then rc=$DX_EXIT_SKEW
+  fi
+
+  jq -n \
+    --argjson deps "$deps" --argjson masks "$masks" --argjson v "$versions" \
+    --arg lockv "$(dx_lock_version)" --arg hash "$hash" --arg inst "$installed" \
+    --arg display "$display" --argjson packaged "$packaged" --argjson skew "$skew" \
+    --arg prefix "$DX_CURRENT" --argjson rc "$rc" --argjson pkgs "$(dx_missing_packages "$with_tests" | json_lines)" '
+    {
+      ok: ($rc == 0),
+      exitCode: $rc,
+      deps: {
+        missing: [$deps[] | select(.status == "missing") | .name],
+        packages: $pkgs,
+        checked: $deps
+      },
+      masks: [$masks[] | .unit],
+      maskDetails: $masks,
+      versions: {
+        lock: $lockv,
+        evolution: ($v.evolution // null),
+        eds: ($v["evolution-data-server"] // null),
+        ews: ($v["evolution-ews"] // null)
+      },
+      skew: $skew,
+      lockhash: $hash,
+      installedLockhash: (if $inst == "" then null else $inst end),
+      rebuildAvailable: ($inst != "" and $inst != $hash),
+      prefix: $prefix,
+      display: $display,
+      packagedEvolution: $packaged
+    }'
+}
+
+cmd_doctor() {
+  local json=0 with_tests=0 unmask=0 yes=0 out rc
+  while (($#)); do
+    case "$1" in
+      --json) json=1 ;;
+      --with-tests) with_tests=1 ;;
+      --unmask-eds) unmask=1 ;;
+      --yes) yes=1 ;;
+      *) dx_die "$DX_EXIT_ERROR" "doctor: unknown option $1" ;;
+    esac
+    shift
+  done
+  dx_lock_check
+
+  if ((unmask)); then
+    local masked
+    masked="$(dx_masked_units)"
+    if [[ -n "$masked" ]]; then
+      printf 'Masked EDS units:\n' >&2
+      cut -f1,2 <<<"$masked" | sed 's/^/  /' >&2
+      if ((yes == 0)); then
+        dx_die "$DX_EXIT_MASKED" "refusing to unmask without --yes"
+      fi
+      dx_unmask_eds >&2 || dx_die "$DX_EXIT_MASKED" "some masks need root to remove"
+    fi
+  fi
+
+  out="$(doctor_json "$with_tests")"
+  rc="$(jq -r .exitCode <<<"$out")"
+  if ((json)); then
+    printf '%s\n' "$out"
+  else
+    jq -r '
+      "lock version:   \(.versions.lock)",
+      "lockhash:       \(.lockhash)",
+      "installed:      \(.installedLockhash // "none")\(if .rebuildAvailable then "  (rebuild available)" else "" end)",
+      "versions:       evolution=\(.versions.evolution // "-") eds=\(.versions.eds // "-") ews=\(.versions.ews // "-")\(if .skew then "  VERSION SKEW" else "" end)",
+      "display:        \(.display)",
+      "packaged evo:   \(.packagedEvolution)",
+      (if (.deps.missing | length) > 0 then "missing deps:   \(.deps.missing | join(" "))", "install:        omarchy pkg add \(.deps.packages | join(" "))" else "deps:           ok" end),
+      (if (.masks | length) > 0 then "masked units:   \(.masks | join(" "))", "                run: evolution-mail-ctl doctor --unmask-eds --yes" else "masks:          none" end)
+    ' <<<"$out"
+  fi
+  return "$rc"
+}
+
+cmd_status() {
+  local json=0 state running=false unread=0 pid=""
+  [[ "${1:-}" == --json ]] && json=1
+  dx_lock_check
+  state="$DX_RUNTIME_STATE_DIR/state.json"
+  if [[ -r "$state" ]]; then
+    pid="$(jq -r '.pid // empty' "$state" 2>/dev/null || true)"
+    unread="$(jq -r '.unreadTotal // 0' "$state" 2>/dev/null || echo 0)"
+    if [[ "$(jq -r '.running // false' "$state" 2>/dev/null)" == true && -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      running=true
+    fi
+  fi
+  local hash inst
+  hash="$(dx_lockhash)"
+  inst="$(dx_installed_lockhash)"
+  local out
+  out="$(jq -n --arg hash "$hash" --arg inst "$inst" --argjson running "$running" \
+    --argjson unread "${unread:-0}" --arg prefix "$DX_CURRENT" --arg state "$state" \
+    --argjson complete "$([[ -n "$inst" && -f "$DX_CURRENT/.dxbh-complete" ]] && echo true || echo false)" '
+    { installed: $complete,
+      state: (if $complete | not then "setup" elif $running then (if $unread > 0 then "unread" else "idle" end) else "stopped" end),
+      lockhash: $hash,
+      installedLockhash: (if $inst == "" then null else $inst end),
+      rebuildAvailable: ($inst != "" and $inst != $hash),
+      running: $running, unreadTotal: $unread, prefix: $prefix, stateFile: $state }')"
+  if ((json)); then
+    printf '%s\n' "$out"
+  else
+    jq -r '"state: \(.state)", "installed: \(.installed)", "running: \(.running)",
+           "unread: \(.unreadTotal)", "prefix: \(.prefix)",
+           (if .rebuildAvailable then "rebuild available" else empty end)' <<<"$out"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# deps / fetch / patch / build / activate / bootstrap
+
+cmd_deps() {
+  local with_tests=0 install=0 pkgs
+  while (($#)); do
+    case "$1" in
+      --with-tests) with_tests=1 ;;
+      --install) install=1 ;;
+      *) dx_die "$DX_EXIT_ERROR" "deps: unknown option $1" ;;
+    esac
+    shift
+  done
+  dx_deps_scan "$with_tests" | awk -F'\t' '$1 == "missing" { printf "missing %-6s %-28s %s (%s)\n", $2, $3, $4, $5 }'
+  pkgs="$(dx_missing_packages "$with_tests" | tr '\n' ' ')"
+  pkgs="${pkgs% }"
+  if [[ -z "$pkgs" ]]; then
+    echo "all dependencies present"
+    return 0
+  fi
+  if ((install)); then
+    if dx_have omarchy; then
+      # shellcheck disable=SC2086
+      omarchy pkg add $pkgs
+    else
+      # shellcheck disable=SC2086
+      sudo pacman -S --needed $pkgs
+    fi
+    [[ -z "$(dx_missing_packages "$with_tests")" ]] || dx_die "$DX_EXIT_DEPS" "still missing: $(dx_missing_packages "$with_tests" | tr '\n' ' ')"
+    return 0
+  fi
+  echo "install with: omarchy pkg add $pkgs"
+  return "$DX_EXIT_DEPS"
+}
+
+cmd_fetch() { dx_lock_check; take_lock; dx_inv_init; dx_fetch_all; }
+
+cmd_patch() { dx_lock_check; take_lock; dx_patch_all; }
+
+cmd_build() {
+  local comp=all jobs with_tests=0
+  jobs="$(nproc 2>/dev/null || echo 4)"
+  while (($#)); do
+    case "$1" in
+      --component) comp="${2:?--component needs a value}"; shift ;;
+      --jobs) jobs="${2:?--jobs needs a value}"; shift ;;
+      --with-tests) with_tests=1 ;;
+      *) dx_die "$DX_EXIT_ERROR" "build: unknown option $1" ;;
+    esac
+    shift
+  done
+  dx_lock_check
+  take_lock
+  dx_build "$comp" "$jobs" "$with_tests"
+  if ((with_tests)); then dx_ctest; fi
+}
+
+cmd_activate() { dx_lock_check; take_lock; dx_activate "$(dx_lockhash)"; }
+
+cmd_bootstrap() {
+  local with_tests=0 jobs unmask=0 yes=0 rc
+  jobs="$(nproc 2>/dev/null || echo 4)"
+  while (($#)); do
+    case "$1" in
+      --with-tests) with_tests=1 ;;
+      --jobs) jobs="${2:?--jobs needs a value}"; shift ;;
+      --unmask-eds) unmask=1 ;;
+      --yes) yes=1 ;;
+      *) dx_die "$DX_EXIT_ERROR" "bootstrap: unknown option $1" ;;
+    esac
+    shift
+  done
+  dx_lock_check
+  local -a dargs=()
+  ((with_tests)) && dargs+=(--with-tests)
+  ((unmask)) && dargs+=(--unmask-eds)
+  ((yes)) && dargs+=(--yes)
+  rc=0
+  cmd_doctor "${dargs[@]}" || rc=$?
+  case "$rc" in
+    0|"$DX_EXIT_SKEW") ;;
+    "$DX_EXIT_DEPS") dx_die "$DX_EXIT_DEPS" "missing dependencies; run: evolution-mail-ctl deps --install" ;;
+    "$DX_EXIT_MASKED") dx_die "$DX_EXIT_MASKED" "EDS units are masked; run: evolution-mail-ctl bootstrap --unmask-eds --yes" ;;
+    *) exit "$rc" ;;
+  esac
+  take_lock
+  dx_inv_init
+  local start
+  start="$(date +%s)"
+  dx_fetch_all
+  dx_patch_all
+  dx_build all "$jobs" "$with_tests"
+  dx_activate "$(dx_lockhash)"
+  dx_info "bootstrap took $(( $(date +%s) - start ))s; prefix size $(du -sh "$DX_CURRENT/" 2>/dev/null | cut -f1)"
+  if ((with_tests)); then dx_ctest; fi
+}
+
+cmd_rollback() {
+  dx_lock_check
+  take_lock
+  local prev cur d
+  cur="$(dx_installed_lockhash)"
+  prev="$(dx_inv_get previousLockhash)"
+  if [[ -z "$prev" || ! -f "$(dx_prefix_for "$prev")/.dxbh-complete" ]]; then
+    prev=""
+    while IFS= read -r d; do
+      d="$(basename "$d")"
+      [[ "$d" != "$cur" && -f "$DX_OPT_ROOT/$d/.dxbh-complete" ]] && { prev="$d"; break; }
+    done < <(find "$DX_OPT_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
+  fi
+  [[ -n "$prev" ]] || dx_die "$DX_EXIT_ERROR" "no previous build to roll back to"
+  dx_activate "$prev"
+}
+
+cmd_teardown() {
+  local yes=0
+  [[ "${1:-}" == --yes ]] && yes=1
+  if ((yes)); then
+    take_lock
+    dx_teardown apply
+    echo "kept: ~/.config/evolution ~/.local/share/evolution ~/.cache/evolution, keyring, /org/gnome/evolution"
+  else
+    echo "dry run (pass --yes to remove):"
+    dx_teardown dry
+  fi
+}
+
+cmd_reap() { dx_reap "$DX_REAPER_DIR/install.json"; }
+
+cmd_patches_check() {
+  dx_lock_check
+  local rc=0
+  dx_patches_check || rc=$?
+  case "$rc" in
+    0) echo "patches-check: ok" ;;
+    2) dx_die "$DX_EXIT_DEPS" "patches-check: tarballs not fetched" ;;
+    *) dx_die "$DX_EXIT_ERROR" "patches-check: a patch does not apply" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# Using mail
+
+require_installed() {
+  [[ -x "$DX_WRAPPER" && -f "$DX_CURRENT/.dxbh-complete" ]] \
+    || dx_die "$DX_EXIT_DEPS" "Evolution Mail is not installed; run: evolution-mail-ctl bootstrap"
+}
+
+gvariant_str() {
+  local s="${1//\\/\\\\}"
+  printf "'%s'" "${s//\'/\\\'}"
+}
+
+cmd_open() { require_installed; setsid -f "$DX_WRAPPER" >/dev/null 2>&1 </dev/null; }
+
+cmd_compose() {
+  require_installed
+  local uri="${1:-mailto:}"
+  [[ "$uri" == mailto:* ]] || dx_die "$DX_EXIT_ERROR" "compose takes a mailto: URI"
+  setsid -f "$DX_WRAPPER" "$uri" >/dev/null 2>&1 </dev/null
+}
+
+cmd_open_message() {
+  local folder="" uid=""
+  while (($#)); do
+    case "$1" in
+      --folder-uri) folder="${2:?}"; shift ;;
+      --uid) uid="${2:?}"; shift ;;
+      *) dx_die "$DX_EXIT_ERROR" "open-message: unknown option $1" ;;
+    esac
+    shift
+  done
+  [[ -n "$folder" && -n "$uid" ]] || dx_die "$DX_EXIT_ERROR" "open-message needs --folder-uri and --uid"
+  require_installed
+  gapplication action "$DX_APP_ID" open-message "($(gvariant_str "$folder"), $(gvariant_str "$uid"))"
+}
+
+cmd_check_mail() {
+  gdbus call --session --dest "$DX_APP_ID" --object-path /org/dxbh/EvolutionMail/Bridge \
+    --method org.dxbh.EvolutionMail.Bridge.CheckMail >/dev/null \
+    || dx_die "$DX_EXIT_ERROR" "Evolution Mail is not running"
+}
+
+valid_pref_key() {
+  local k
+  for k in "${DX_PREF_KEYS[@]}"; do [[ "$k" == "$1" ]] && return 0; done
+  dx_die "$DX_EXIT_ERROR" "unknown preference: $1 (one of: ${DX_PREF_KEYS[*]})"
+}
+
+cmd_prefs() {
+  local sub="${1:-list}" schemas="$DX_CURRENT/share/glib-2.0/schemas"
+  [[ -f "$schemas/gschemas.compiled" ]] \
+    || dx_die "$DX_EXIT_DEPS" "schema $DX_SCHEMA not installed; run: evolution-mail-ctl bootstrap"
+  export GSETTINGS_SCHEMA_DIR="$schemas"
+  case "$sub" in
+    list) gsettings list-recursively "$DX_SCHEMA" ;;
+    get) valid_pref_key "${2:?prefs get KEY}"; gsettings get "$DX_SCHEMA" "$2" ;;
+    set) valid_pref_key "${2:?prefs set KEY VALUE}"; gsettings set "$DX_SCHEMA" "$2" "${3?prefs set KEY VALUE}" ;;
+    *) dx_die "$DX_EXIT_ERROR" "prefs: list | get KEY | set KEY VALUE" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# Developer
+
+cmd_dev() {
+  [[ "${DXBH_EVOLUTION_MAIL_DEV:-0}" == 1 ]] || dx_die "$DX_EXIT_ERROR" "dev commands need DXBH_EVOLUTION_MAIL_DEV=1"
+  local sub="${1:-}"
+  shift || true
+  case "$sub" in
+    lockhash) dx_lockhash ;;
+    paths) dx_paths_env ;;
+    render) dx_render "${1:?dev render TEMPLATE}" ;;
+    simulate-new-mail)
+      # Implemented by S3 (module side). Delegate when present.
+      local impl="$DX_REPO/scripts/dev/simulate-new-mail"
+      [[ -x "$impl" ]] || dx_die "$DX_EXIT_ERROR" "dev simulate-new-mail is not available yet (slice S3)"
+      exec "$impl" "$@"
+      ;;
+    *) dx_die "$DX_EXIT_ERROR" "dev: lockhash | paths | render TEMPLATE | simulate-new-mail EML" ;;
+  esac
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    status) cmd_status "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    bootstrap) cmd_bootstrap "$@" ;;
+    deps) cmd_deps "$@" ;;
+    fetch) cmd_fetch "$@" ;;
+    patch) cmd_patch "$@" ;;
+    build) cmd_build "$@" ;;
+    activate) cmd_activate "$@" ;;
+    open) cmd_open "$@" ;;
+    open-message) cmd_open_message "$@" ;;
+    compose) cmd_compose "$@" ;;
+    check-mail) cmd_check_mail "$@" ;;
+    prefs) cmd_prefs "$@" ;;
+    rollback) cmd_rollback "$@" ;;
+    teardown) cmd_teardown "$@" ;;
+    reap) cmd_reap "$@" ;;
+    patches-check) cmd_patches_check "$@" ;;
+    dev) cmd_dev "$@" ;;
+    -h|--help|help) usage ;;
+    "") usage >&2; exit "$DX_EXIT_ERROR" ;;
+    *) printf 'evolution-mail-ctl: unknown command: %s\n' "$cmd" >&2; usage >&2; exit "$DX_EXIT_ERROR" ;;
+  esac
+}
+
+main "$@"

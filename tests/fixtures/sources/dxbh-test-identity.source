@@ -1,0 +1,16 @@
+[Data Source]
+DisplayName=tester@dxbh-test.invalid
+Enabled=true
+Parent=dxbh-test-imap
+
+[Mail Identity]
+Address=tester@dxbh-test.invalid
+Name=Test User
+
+[Mail Submission]
+TransportUid=dxbh-test-smtp
+SentFolder=folder://local/Sent
+UseSentFolder=true
+
+[Mail Composition]
+Drafts=folder://local/Drafts

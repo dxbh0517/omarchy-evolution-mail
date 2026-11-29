@@ -1,0 +1,15 @@
+[Desktop Entry]
+# User override written by evolution-mail-ctl activate while our stack is
+# active, so `gio launch org.gnome.Evolution` reaches our single instance.
+# Removed by teardown; the packaged entry then applies again.
+Type=Application
+Name=Evolution
+Comment=Opens Evolution Mail for Omarchy
+Exec=evolution-mail %U
+TryExec=@WRAPPER@
+Icon=@APP_ID@
+Terminal=false
+NoDisplay=true
+DBusActivatable=false
+StartupWMClass=@APP_ID@
+Categories=GNOME;GTK;Office;Email;

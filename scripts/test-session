@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Hermetic test session (PLAN §4, §8.F):
+#   - temp HOME and XDG_{CONFIG,DATA,CACHE,STATE}_HOME
+#   - KEEPS the real XDG_RUNTIME_DIR, WAYLAND_DISPLAY and DISPLAY so WebKit
+#     and GTK tests can draw on the live session
+#   - runtime state in $XDG_RUNTIME_DIR/dxbh-evolution-mail-test-<pid>/
+#     (DXBH_EVOLUTION_MAIL_STATE_DIR)
+#   - GSETTINGS_BACKEND=keyfile, so real dconf is never written
+#   - DXBH_EVOLUTION_MAIL_NO_SYSTEMD=1, so the user manager is never touched
+#   - a private D-Bus session (dbus-run-session) whose service dirs include
+#     the temp XDG_DATA_HOME and, when built, the real prefix
+#
+# Usage: scripts/test-session [--keep] [--no-dbus] [--prefix DIR] COMMAND [ARGS...]
+set -euo pipefail
+
+keep=0
+use_dbus=1
+prefix="${HOME}/.local/opt/dxbh-evolution-mail/current"
+while (($#)); do
+  case "$1" in
+    --keep) keep=1 ;;
+    --no-dbus) use_dbus=0 ;;
+    --prefix) prefix="${2:?--prefix DIR}"; shift ;;
+    --) shift; break ;;
+    -*) echo "test-session: unknown option $1" >&2; exit 1 ;;
+    *) break ;;
+  esac
+  shift
+done
+(($#)) || { echo "usage: scripts/test-session [--keep] [--no-dbus] [--prefix DIR] COMMAND [ARGS...]" >&2; exit 1; }
+
+: "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
+root="$(mktemp -d "${TMPDIR:-/tmp}/dxbh-evolution-mail-session.XXXXXX")"
+state_dir="$XDG_RUNTIME_DIR/dxbh-evolution-mail-test-$$"
+
+# shellcheck disable=SC2329  # invoked by trap
+cleanup() {
+  if ((keep)); then
+    echo "test-session: kept $root and $state_dir" >&2
+  else
+    rm -rf -- "$root" "$state_dir"
+  fi
+}
+trap cleanup EXIT
+
+mkdir -p "$root"/{home,config,data/dbus-1/services,cache,state} "$state_dir"
+chmod 0700 "$state_dir"
+
+export HOME="$root/home"
+export XDG_CONFIG_HOME="$root/config"
+export XDG_DATA_HOME="$root/data"
+export XDG_CACHE_HOME="$root/cache"
+export XDG_STATE_HOME="$root/state"
+export XDG_RUNTIME_DIR
+export DXBH_EVOLUTION_MAIL_STATE_DIR="$state_dir"
+export DXBH_EVOLUTION_MAIL_NO_SYSTEMD=1
+export DXBH_EVOLUTION_MAIL_NO_DCONF=1
+export DXBH_EVOLUTION_MAIL_TEST_PREFIX="$prefix"
+export GSETTINGS_BACKEND=keyfile
+export GIO_USE_VFS=local
+export NO_AT_BRIDGE=1
+# WAYLAND_DISPLAY and DISPLAY are inherited unchanged on purpose.
+
+if [[ -d "$prefix/share" ]]; then
+  export XDG_DATA_DIRS="$prefix/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+  export GSETTINGS_SCHEMA_DIR="$prefix/share/glib-2.0/schemas"
+fi
+
+if ((use_dbus == 0)) || ! command -v dbus-run-session >/dev/null 2>&1; then
+  ((use_dbus == 0)) || echo "test-session: dbus-run-session not found; running without a private bus" >&2
+  "$@"
+  exit $?
+fi
+
+conf="$root/session.conf"
+{
+  printf '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"\n'
+  printf ' "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
+  printf '<busconfig>\n  <include>/usr/share/dbus-1/session.conf</include>\n'
+  printf '  <servicedir>%s/dbus-1/services</servicedir>\n' "$XDG_DATA_HOME"
+  if [[ -d "$prefix/share/dbus-1/services" ]]; then
+    printf '  <servicedir>%s/share/dbus-1/services</servicedir>\n' "$prefix"
+  fi
+  printf '</busconfig>\n'
+} >"$conf"
+
+rc=0
+dbus-run-session --config-file="$conf" -- "$@" || rc=$?
+exit "$rc"

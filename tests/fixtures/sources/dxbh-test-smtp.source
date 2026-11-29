@@ -1,0 +1,17 @@
+[Data Source]
+DisplayName=smtp.dxbh-test.invalid
+Enabled=true
+Parent=dxbh-test-imap
+
+[Mail Transport]
+BackendName=smtp
+
+[Authentication]
+Host=smtp.dxbh-test.invalid
+Port=465
+User=tester
+Method=PLAIN
+RememberPassword=false
+
+[Security]
+Method=ssl-on-alternate-port

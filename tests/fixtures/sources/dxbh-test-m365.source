@@ -1,0 +1,24 @@
+[Data Source]
+DisplayName=Microsoft 365 (fixture)
+Enabled=true
+Parent=
+
+[Collection]
+BackendName=microsoft365
+Identity=tester@m365.invalid
+CalendarEnabled=true
+ContactsEnabled=true
+MailEnabled=true
+
+[Authentication]
+Host=
+Method=Microsoft365
+User=tester@m365.invalid
+RememberPassword=false
+
+[Offline]
+StaySynchronized=false
+
+[Refresh]
+Enabled=false
+IntervalMinutes=60

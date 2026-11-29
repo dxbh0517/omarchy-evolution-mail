@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=Mail
+GenericName=Mail Client
+Comment=Read and send email (Evolution Mail for Omarchy)
+Keywords=email;mail;inbox;evolution;calendar;contacts;
+Exec=evolution-mail %U
+TryExec=@WRAPPER@
+Icon=@APP_ID@
+Terminal=false
+StartupNotify=true
+StartupWMClass=@APP_ID@
+DBusActivatable=true
+Categories=GNOME;GTK;Office;Email;Network;
+MimeType=x-scheme-handler/mailto;
+Actions=compose;calendar;
+X-GNOME-UsesNotifications=true
+
+[Desktop Action compose]
+Name=Compose New Message
+Exec=evolution-mail mailto:
+
+[Desktop Action calendar]
+Name=Calendar
+Exec=evolution-mail --component=calendar

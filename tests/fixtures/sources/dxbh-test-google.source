@@ -1,0 +1,24 @@
+[Data Source]
+DisplayName=Google (fixture)
+Enabled=true
+Parent=
+
+[Collection]
+BackendName=google
+Identity=tester@gmail.invalid
+CalendarEnabled=true
+ContactsEnabled=true
+MailEnabled=true
+
+[Authentication]
+Host=
+Method=Google
+User=tester@gmail.invalid
+RememberPassword=false
+
+[Offline]
+StaySynchronized=false
+
+[Refresh]
+Enabled=false
+IntervalMinutes=60

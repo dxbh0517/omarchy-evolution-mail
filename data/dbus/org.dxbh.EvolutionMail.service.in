@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=@APP_ID@
+Exec=@WRAPPER@ --gapplication-service
+SystemdService=dxbh-evolution-mail.service

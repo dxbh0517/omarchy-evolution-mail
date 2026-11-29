@@ -1,0 +1,26 @@
+[Data Source]
+DisplayName=dxbh test (IMAP)
+Enabled=true
+Parent=
+
+[Mail Account]
+BackendName=imapx
+IdentityUid=dxbh-test-identity
+NeedsInitialSetup=false
+
+[Authentication]
+Host=imap.dxbh-test.invalid
+Port=993
+User=tester
+Method=PLAIN
+RememberPassword=false
+
+[Security]
+Method=ssl-on-alternate-port
+
+[Offline]
+StaySynchronized=false
+
+[Refresh]
+Enabled=false
+IntervalMinutes=60

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+# Generated from data/systemd/dxbh-evolution-mail.service.in by
+# evolution-mail-ctl activate. Removed by teardown.
+#
+# Display variables come from the user manager's environment; Omarchy runs
+# `dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY`
+# at session start, which PassEnvironment relies on.
+[Unit]
+Description=Evolution Mail for Omarchy (background instance)
+Documentation=file://@PLUGIN_DIR@/README.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=@APP_ID@
+ExecStart=@WRAPPER@ --background
+PassEnvironment=WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

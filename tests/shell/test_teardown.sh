@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# activate writes every integration file into the inventory; teardown dry
+# run lists them; teardown --yes removes them and keeps mail data.
+set -uo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+t_sandbox
+plugin="$(t_plugin_copy)"
+ctl="$plugin/bin/evolution-mail-ctl"
+
+t_rc "activate without a build exits 3" 3 "$ctl" activate
+hash="$(t_fake_prefix "$plugin")"
+t_rc "activate succeeds with a completed prefix" 0 "$ctl" activate
+
+opt="$HOME/.local/opt/dxbh-evolution-mail"
+units="$XDG_CONFIG_HOME/systemd/user"
+apps="$XDG_DATA_HOME/applications"
+dbus="$XDG_DATA_HOME/dbus-1/services"
+state="$XDG_STATE_HOME/dxbh-evolution-mail"
+t_eq "current points at lockhash" "$(readlink "$opt/current")" "$hash"
+t_check "wrapper installed" test -x "$HOME/.local/bin/evolution-mail"
+t_eq "wrapper runs the prefix binary" "$("$HOME/.local/bin/evolution-mail" --x)" "fake-evolution --x"
+for f in "$apps/org.dxbh.EvolutionMail.desktop" "$apps/org.gnome.Evolution.desktop" \
+         "$dbus/org.dxbh.EvolutionMail.service" "$dbus/org.gnome.evolution.dataserver.Sources5.service" \
+         "$units/dxbh-evolution-mail.service" "$units/dxbh-evolution-mail-reaper.path" \
+         "$units/dxbh-evolution-mail-reaper.service" "$units/evolution-source-registry.service" \
+         "$units/evolution-source-registry.service.d/dxbh-evolution-mail.conf"; do
+  t_check "installed $(basename "$f")" test -f "$f"
+done
+t_check "no @VAR@ left in rendered files" bash -c "! grep -l '@[A-Z_]*@' '$apps'/*.desktop '$dbus'/*.service '$units'/*.service '$units'/*.path"
+t_check "D-Bus file names SystemdService" grep -qx 'SystemdService=dxbh-evolution-mail.service' "$dbus/org.dxbh.EvolutionMail.service"
+t_check "desktop file is DBusActivatable, not SystemdService" bash -c \
+  "grep -qx 'DBusActivatable=true' '$apps/org.dxbh.EvolutionMail.desktop' && ! grep -q SystemdService '$apps/org.dxbh.EvolutionMail.desktop'"
+t_check "desktop Exec per CONTRACT" grep -qx 'Exec=evolution-mail %U' "$apps/org.dxbh.EvolutionMail.desktop"
+t_check "unit is Type=dbus with BusName" bash -c "grep -qx 'Type=dbus' '$units/dxbh-evolution-mail.service' && grep -qx 'BusName=org.dxbh.EvolutionMail' '$units/dxbh-evolution-mail.service'"
+t_check "unit WantedBy graphical-session" grep -qx 'WantedBy=graphical-session.target' "$units/dxbh-evolution-mail.service"
+t_check "unit PassEnvironment display vars" grep -qx 'PassEnvironment=WAYLAND_DISPLAY DISPLAY XDG_RUNTIME_DIR' "$units/dxbh-evolution-mail.service"
+t_check "reaper service runs the bundle" grep -qx "ExecStart=$state/reaper/reap" "$units/dxbh-evolution-mail-reaper.service"
+t_check "reaper path watches plugins folder" grep -qx "PathChanged=$T_ROOT/plugins" "$units/dxbh-evolution-mail-reaper.path"
+t_check "reaper bundle present" test -x "$state/reaper/reap"
+t_check "reaper bundle has inventory copy" cmp -s "$state/install.json" "$state/reaper/install.json"
+t_check "reaper bundle does not reference the plugin lib" bash -c "! grep -q '$plugin/lib' '$state/reaper/reap'"
+t_eq "status reports idle-capable install" "$("$ctl" status --json | jq -r .installed)" true
+
+# Mail data that must survive.
+mkdir -p "$XDG_CONFIG_HOME/evolution/sources" "$XDG_DATA_HOME/evolution/mail/local" "$XDG_CACHE_HOME/evolution"
+printf 'acct\n' >"$XDG_CONFIG_HOME/evolution/sources/a.source"
+printf 'msg\n' >"$XDG_DATA_HOME/evolution/mail/local/1"
+printf 'c\n' >"$XDG_CACHE_HOME/evolution/c"
+mkdir -p "$DXBH_EVOLUTION_MAIL_STATE_DIR"; printf '{}' >"$DXBH_EVOLUTION_MAIL_STATE_DIR/state.json"
+mkdir -p "$HOME/.local/src/dxbh-evolution-mail/x" "$XDG_CACHE_HOME/dxbh-evolution-mail/build"
+
+dry="$("$ctl" teardown 2>&1)"
+t_check "dry run lists the wrapper" grep -q "remove.*$HOME/.local/bin/evolution-mail" <<<"$dry"
+t_check "dry run removes nothing" test -x "$HOME/.local/bin/evolution-mail"
+
+cp "$state/install.json" "$T_ROOT/install.json.copy"
+t_rc "teardown --yes" 0 "$ctl" teardown --yes
+while IFS=$'\t' read -r _ p _ _; do
+  t_check "gone: ${p#"$T_ROOT"/}" t_gone "$p"
+done < <(jq -r '.entries[] | [.type, .path, "", ""] | @tsv' "$T_ROOT/install.json.copy")
+for p in "$opt" "$HOME/.local/src/dxbh-evolution-mail" "$XDG_CACHE_HOME/dxbh-evolution-mail" "$state" "$DXBH_EVOLUTION_MAIL_STATE_DIR"; do
+  t_check "gone: ${p#"$T_ROOT"/}" t_gone "$p"
+done
+t_check "kept account source" test -f "$XDG_CONFIG_HOME/evolution/sources/a.source"
+t_check "kept local mail" test -f "$XDG_DATA_HOME/evolution/mail/local/1"
+t_check "kept evolution cache" test -f "$XDG_CACHE_HOME/evolution/c"
+t_check "plugin folder untouched" test -f "$plugin/manifest.json"
+t_rc "assert-clean passes after teardown" 0 bash "$T_REPO/tests/shell/dxbh-assert-clean.sh" "$T_ROOT/install.json.copy"
+
+t_done

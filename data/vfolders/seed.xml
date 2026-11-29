@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later
+     Seed search folders for All Inboxes and All Sent. Installed into the
+     prefix at share/dxbh-evolution-mail/vfolders/seed.xml by
+     `evolution-mail-ctl build`; patch 0004 (S2) / the module (S3) merge
+     these into the user's vfolders on first run. Stub rules for v1. -->
+<filteroptions>
+  <ruleset>
+    <rule enabled="true" grouping="all" source="incoming" id="dxbh-all-inboxes">
+      <title>All Inboxes</title>
+      <partset>
+        <part name="location">
+          <value name="folder" type="folder-curi">
+            <folder-curi uri="dxbh:inboxes"/>
+          </value>
+        </part>
+      </partset>
+      <sources with="local-remote-active" autoupdate="true"/>
+    </rule>
+    <rule enabled="true" grouping="all" source="outgoing" id="dxbh-all-sent">
+      <title>All Sent</title>
+      <partset>
+        <part name="location">
+          <value name="folder" type="folder-curi">
+            <folder-curi uri="dxbh:sent"/>
+          </value>
+        </part>
+      </partset>
+      <sources with="local-remote-active" autoupdate="true"/>
+    </rule>
+  </ruleset>
+</filteroptions>
