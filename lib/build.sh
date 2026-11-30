@@ -138,7 +138,9 @@ _dx_cmake_component() {
     -DCMAKE_BUILD_TYPE=RelWithDebInfo
     "-DCMAKE_INSTALL_PREFIX=$prefix"
     -DLIB_SUFFIX=
-    "-DCMAKE_INSTALL_RPATH=$prefix/lib"
+    # Include both lib/ and the EDS private dir; without lib/, libexec
+    # binaries fail at runtime with "libebackend-1.2.so.11: not found".
+    "-DCMAKE_INSTALL_RPATH=$prefix/lib:$prefix/lib/evolution-data-server:$prefix/lib/evolution"
     -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON
     "-DSYSCONF_INSTALL_DIR=$prefix/etc"
   )
@@ -180,6 +182,9 @@ dx_build() {
   export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   export CMAKE_PREFIX_PATH="$prefix"
   export PATH="$prefix/bin:$PATH"
+  # So cmake try_compile link checks (e.g. HAVE_I_CAL_RECURRENCE_GET_BY) can
+  # resolve prefix libs like libcamel when -Wl,--no-undefined is on.
+  export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
   if [[ "$only" == all ]]; then
     rm -f "$prefix/.dxbh-complete" "$prefix/.dxbh-versions"

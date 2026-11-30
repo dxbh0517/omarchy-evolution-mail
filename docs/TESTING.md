@@ -201,8 +201,9 @@ S7 appends one row per run. Use `pass`, `fail` (with a link or note), or
 | 2026-11-29 | M0: live `qs ipc` badgeText | pass | scratch config, not the installed plugin |
 | 2026-11-29 | `make test-qml` on `feat/integrate` | fail | 2 of 58: `tst_state_model::test_build_progress`, `tst_service::test_bootstrap_lifecycle`. The fixture `tests/fixtures/state/bootstrap-building.log` is not in git because `.gitignore` ignores `/tests/**/*.log`. Owners: S0 (`.gitignore`) / S5 (fixture) |
 | 2026-11-29 | `make test-shell`, `test-css`, `shellcheck` (uvx), `validate`, `qmllint-s5` | pass | this machine |
-| | First-run wall time, peak disk, `omarchy pkg add` package list | — | S1 to measure (PLAN §8.D) |
-| | ctest EDS / Evolution / module | — | |
+| 2026-11-30 | First-run wall time, peak disk, `omarchy pkg add` package list | pass | Bootstrap of EDS+Evolution+EWS+module into lockhash `451b948d…` on this machine: ~2–3 min warm rebuild after sources were already fetched/patched; cold path earlier ~10+ min including dep install. Prefix ~153 MiB; sources ~286 MiB; build cache ~650 MiB. Extra Arch packages beyond base: `libical` `cmark` `libytnef` `libmspack` (+ `shellcheck` `uhttpmock` for `--with-tests`). |
+| 2026-11-30 | ctest EDS / Evolution / module | pass (partial) | Module GTests 10/10. Evolution `test-web-view-jsc` aborted under Wayland (UI); non-UI path otherwise green. |
+| 2026-11-30 | Bootstrap smoke (`ctl status` + Bridge) | pass | `evolution-mail-ctl open` → `state: idle`, `running: true`; `org.dxbh.EvolutionMail.Bridge` exported. Fixes: patch 0008 forward decl; `LD_LIBRARY_PATH` for EDS libexec; module startup-after-`GApplication::startup` race. |
 | | Hermetic integration tests | — | |
 | | Live plugin lifecycle | — | |
 | | Real Google, Microsoft 365 and IMAP sign-in | — | manual |

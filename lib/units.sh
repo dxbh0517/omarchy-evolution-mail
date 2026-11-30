@@ -79,6 +79,8 @@ if [[ ! -x "\$current/bin/evolution" ]]; then
 fi
 export XDG_DATA_DIRS="\$current/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export GSETTINGS_SCHEMA_DIR="\$current/share/glib-2.0/schemas"
+# EDS installs RUNPATH under lib/evolution-data-server only; libs live in lib/.
+export LD_LIBRARY_PATH="\$current/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 exec "\$current/bin/evolution" "\$@"
 EOF
 }
@@ -152,8 +154,12 @@ dx_install_integration() {
     # Recorded before its file so teardown (newest first) empties it first.
     mkdir -p "$d"
     dx_inv_add dir "$d"
-    printf '[Service]\nEnvironment=GSETTINGS_SCHEMA_DIR=%s/share/glib-2.0/schemas\n' "$DX_CURRENT" \
-      | dx_inv_write_file "$d/dxbh-evolution-mail.conf" 0644
+    {
+      printf '[Service]\n'
+      printf 'Environment=GSETTINGS_SCHEMA_DIR=%s/share/glib-2.0/schemas\n' "$DX_CURRENT"
+      # Match the wrapper: EDS binaries need prefix/lib on the loader path.
+      printf 'Environment=LD_LIBRARY_PATH=%s/lib\n' "$DX_CURRENT"
+    } | dx_inv_write_file "$d/dxbh-evolution-mail.conf" 0644
   done
   for t in "$prefix"/share/dbus-1/services/org.gnome.evolution.dataserver.*.service; do
     [[ -f "$t" ]] || continue
