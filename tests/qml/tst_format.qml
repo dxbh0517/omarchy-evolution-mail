@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
-import "../../plugin/Format.js" as Format
+import "../../Format.js" as Format
 
 TestCase {
   name: "Format"

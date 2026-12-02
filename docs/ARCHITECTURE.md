@@ -1,6 +1,6 @@
 # Architecture
 
-This is how the pieces of `dxbh.evolution-mail` fit together. The interfaces
+This is how the pieces of `io.github.dxbh0517.evolution-mail` fit together. The interfaces
 themselves (names, paths, `state.json`, D-Bus, GSettings keys, CLI, exit codes)
 are frozen in [CONTRACT.md](CONTRACT.md); this document explains why they
 are shaped that way. The patch series is described in [PATCHES.md](PATCHES.md),

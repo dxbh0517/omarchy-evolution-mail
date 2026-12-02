@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
-import "../../plugin" as Mail
+import "../.." as Mail
 
 TestCase {
   id: tc
@@ -39,9 +39,10 @@ TestCase {
     QtObject {
       id: bar
       property bool vertical: false
+      property bool underFullscreen: false
       property var service: null
       property QtObject shell: QtObject {
-        function serviceFor(id) { return id === "dxbh.evolution-mail" ? bar.service : null }
+        function serviceFor(id) { return id === "io.github.dxbh0517.evolution-mail" ? bar.service : null }
       }
     }
   }
@@ -82,6 +83,43 @@ TestCase {
     h.bar.vertical = true
     verify(!h.pill.visible)
     compare(h.button.tooltipText, "2 unread messages")
+  }
+
+  function test_vertical_bar_marks_unread_with_a_dot() {
+    var h = make({ installState: "unread", unreadTotal: 2 })
+    var dot = findChild(h.w, "unreadDot")
+    verify(!dot.visible, "horizontal bars use the pill")
+    h.bar.vertical = true
+    verify(dot.visible)
+    h.s.installState = "idle"
+    verify(!dot.visible, "no unread, no dot")
+  }
+
+  function test_grows_away_from_the_fixed_edge() {
+    var h = make({ installState: "unread", unreadTotal: 3 })
+    h.w.width = 200
+    h.w.fixedEdge = "start"
+    compare(h.button.x, 0)
+    h.w.fixedEdge = "end"
+    compare(h.pill.x + h.pill.width, 200, "the end edge stays put")
+    h.w.fixedEdge = "center"
+    verify(h.button.x > 0 && h.pill.x + h.pill.width < 200)
+  }
+
+  function test_service_that_loads_after_the_widget() {
+    var service = createTemporaryObject(serviceComponent, tc, {})
+    var bar = createTemporaryObject(barComponent, tc)
+    var w = createTemporaryObject(widgetComponent, tc, { bar: bar })
+    compare(w.service, null)
+    bar.service = service
+    tryVerify(function() { return w.service === service }, 2000, "the lookup retries until the service exists")
+  }
+
+  function test_hides_badges_under_fullscreen() {
+    var h = make({ installState: "unread", unreadTotal: 1 })
+    verify(h.pill.visible)
+    h.bar.underFullscreen = true
+    verify(!h.pill.visible)
   }
 
   function test_quiet_and_alert_states() {

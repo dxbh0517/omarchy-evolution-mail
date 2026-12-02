@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 #
-# evolution-mail-ctl — bootstrap and lifecycle for the dxbh.evolution-mail
+# evolution-mail-ctl — bootstrap and lifecycle for the io.github.dxbh0517.evolution-mail
 # Omarchy plugin. Interfaces and exit codes: docs/CONTRACT.md.
 set -euo pipefail
 

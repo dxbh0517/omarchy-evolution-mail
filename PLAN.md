@@ -4,7 +4,7 @@ Signalbox ledger: phase=plan-l route=opus@high family=anthropic pool=claude.
 
 ## Context
 
-We are building `dxbh0517/omarchy-evolution-mail`, a public repo that ships as one Omarchy plugin, `dxbh.evolution-mail`. The plugin bootstraps a patched GNOME Evolution 3.62.2 stack (Evolution, EDS and EWS all at 3.62.2) into the user's home. On top of that it adds an Apple Mail–style layout, a new Apple-inspired theme system and an Omarchy bar widget (badge, sound, click-through).
+We are building `dxbh0517/omarchy-evolution-mail`, a public repo that ships as one Omarchy plugin, `io.github.dxbh0517.evolution-mail`. The plugin bootstraps a patched GNOME Evolution 3.62.2 stack (Evolution, EDS and EWS all at 3.62.2) into the user's home. On top of that it adds an Apple Mail–style layout, a new Apple-inspired theme system and an Omarchy bar widget (badge, sound, click-through).
 
 The plan uses `/home/emul/Work/evolution-omarchy` only for ideas: All Inboxes/All Sent, responsive panes, the background-keepalive flag and where the image-load control sits. Its Tokyo Night CSS and its 1,000-line monolithic patches are not carried over.
 
@@ -68,7 +68,7 @@ Ship a small plugin repo: QML, one bash control script, patches, one out-of-tree
 
 | Path | Contents |
 |---|---|
-| `manifest.json` | id `dxbh.evolution-mail`; kinds `["service","bar-widget"]`; `entryPoints.service: plugin/Service.qml`, `entryPoints.barWidget: plugin/BarWidget.qml`; `barWidget` with displayName "Mail", category "Communication", `defaultSection: "right"`, `allowMultiple: false`; activation `on-demand`. |
+| `manifest.json` | id `io.github.dxbh0517.evolution-mail`; kinds `["service","bar-widget"]`; `entryPoints.service: plugin/Service.qml`, `entryPoints.barWidget: plugin/BarWidget.qml`; `barWidget` with displayName "Mail", category "Communication", `defaultSection: "right"`, `allowMultiple: false`; activation `on-demand`. |
 | `README.md` | Install (`omarchy plugin add https://github.com/dxbh0517/omarchy-evolution-mail --enable`), first-run setup, privacy, Remove section listing exactly what is removed and kept, rollback. |
 | `LICENSE`, `COPYING.LGPL` | C module and patches: LGPL-2.1-or-later. QML and scripts: MIT. SPDX headers per file. |
 | `Makefile` | Targets `validate`, `lint`, `test`, `test-qml`, `test-shell`, `test-css`, `patches-check`, `build`, `ctest`. |
@@ -233,19 +233,19 @@ These run against the real Omarchy session.
 ```bash
 jq -S '.bar' ~/.config/omarchy/shell.json > /tmp/bar.before
 omarchy plugin add "file://$REPO" --enable --yes
-omarchy plugin list --json | jq -e '.[]|select(.id=="dxbh.evolution-mail")|.enabled'
+omarchy plugin list --json | jq -e '.[]|select(.id=="io.github.dxbh0517.evolution-mail")|.enabled'
 qs ipc -p "$OP/shell" call dxbh-evolution-mail badgeText     # "setup" before bootstrap
-# Bootstrap via panel (omarchy-shell shell summon dxbh.evolution-mail '{}' → Set up), or: ~/.config/omarchy/plugins/dxbh.evolution-mail/bin/evolution-mail-ctl bootstrap
+# Bootstrap via panel (omarchy-shell shell summon io.github.dxbh0517.evolution-mail '{}' → Set up), or: ~/.config/omarchy/plugins/io.github.dxbh0517.evolution-mail/bin/evolution-mail-ctl bootstrap
 install -m600 tests/fixtures/state/unread-3.json "$XDG_RUNTIME_DIR/dxbh-evolution-mail/state.json"
 qs ipc -p "$OP/shell" call dxbh-evolution-mail badgeText     # "3"
 DXBH_EVOLUTION_MAIL_DEBUG=1 evolution-mail-ctl dev simulate-new-mail tests/fixtures/eml/new-1.eml
 gdbus call --session -d org.dxbh.EvolutionMail -o /org/dxbh/EvolutionMail/Bridge -m org.dxbh.EvolutionMail.Bridge.LastNotification
 # → default action == app.open-message(('folder://local/dxbh-test','<uid>')); click the toast once by hand and confirm the reader shows it (screenshot)
 evolution-mail-ctl prefs set theme graphite && qs ipc -p "$OP/shell" call dxbh-evolution-mail themeName   # graphite (both directions)
-omarchy plugin disable dxbh.evolution-mail && omarchy plugin enable dxbh.evolution-mail
-omarchy-shell shell summon dxbh.evolution-mail '{}' && omarchy-shell shell hide dxbh.evolution-mail
+omarchy plugin disable io.github.dxbh0517.evolution-mail && omarchy plugin enable io.github.dxbh0517.evolution-mail
+omarchy-shell shell summon io.github.dxbh0517.evolution-mail '{}' && omarchy-shell shell hide io.github.dxbh0517.evolution-mail
 find ~/.local/share/evolution ~/.config/evolution -type f | sort > /tmp/data.before
-omarchy plugin remove dxbh.evolution-mail --yes
+omarchy plugin remove io.github.dxbh0517.evolution-mail --yes
 sleep 6; bash /tmp/dxbh-assert-clean.sh   # copied out beforehand: every install.json path is gone, units inactive, `systemctl --user cat evolution-source-registry` no longer points into our prefix,
                                           # dconf dump /org/dxbh/evolution-mail/ empty, data.before ⊆ current data set
 diff <(jq -S '.bar' ~/.config/omarchy/shell.json) /tmp/bar.before

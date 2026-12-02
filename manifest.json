@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "dxbh.evolution-mail",
+  "id": "io.github.dxbh0517.evolution-mail",
   "name": "Evolution Mail for Omarchy",
   "version": "0.0.1",
   "author": "dxbh0517",
@@ -12,8 +12,8 @@
   ],
   "activation": "on-demand",
   "entryPoints": {
-    "service": "plugin/Service.qml",
-    "barWidget": "plugin/BarWidget.qml"
+    "service": "Service.qml",
+    "barWidget": "BarWidget.qml"
   },
   "barWidget": {
     "displayName": "Mail",

@@ -170,7 +170,7 @@ dx_teardown() {
 # renamed to .<id>.bak.* (non-git remove) no longer counts.
 dx_reap_plugin_present() {
   [[ -f "$DX_PLUGIN_DIR/manifest.json" ]] \
-    && grep -q '"dxbh.evolution-mail"' "$DX_PLUGIN_DIR/manifest.json"
+    && grep -q '"io.github.dxbh0517.evolution-mail"' "$DX_PLUGIN_DIR/manifest.json"
 }
 
 # dx_reap [BUNDLE_INVENTORY] — debounce, re-check, then teardown.

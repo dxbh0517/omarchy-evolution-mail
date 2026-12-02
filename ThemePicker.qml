@@ -5,7 +5,6 @@
 // the plugin, and they are data copied from data/themes (Format.THEME_PREVIEWS).
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.Commons
 import qs.Commons as Commons
 import "Format.js" as Format
 
@@ -17,7 +16,7 @@ Flow {
 
   readonly property var names: ["auto", "daylight", "nightfall", "harbor", "ink-bone", "signal"]
 
-  spacing: Style.spacing.lg
+  spacing: Commons.Style.spacing.lg
 
   Repeater {
     model: root.names
@@ -31,17 +30,17 @@ Flow {
         : Format.THEME_PREVIEWS[modelData]
       readonly property bool selected: root.current === modelData
       objectName: "themeChip_" + modelData
-      width: Style.space(58)
-      height: swatch.height + label.implicitHeight + Style.spacing.sm
+      width: Commons.Style.space(58)
+      height: swatch.height + label.implicitHeight + Commons.Style.spacing.sm
 
       Rectangle {
         id: swatch
         width: parent.width
-        height: Style.space(38)
-        radius: Style.cornerRadius
+        height: Commons.Style.space(38)
+        radius: Commons.Style.cornerRadius
         color: chip.preview.bg
-        border.width: chip.selected ? Math.max(2, Style.space(2)) : 1
-        border.color: chip.selected ? Commons.Color.accent : Style.normalBorderColor
+        border.width: chip.selected ? Math.max(2, Commons.Style.space(2)) : 1
+        border.color: chip.selected ? Commons.Color.accent : Commons.Style.normalBorderColor
         scale: mouse.pressed ? 0.96 : 1
 
         // Auto: half light, half dark.
@@ -56,19 +55,19 @@ Flow {
         }
         Text {
           anchors.left: parent.left
-          anchors.leftMargin: Style.spacing.md
+          anchors.leftMargin: Commons.Style.spacing.md
           anchors.verticalCenter: parent.verticalCenter
           text: "Aa"
           textFormat: Text.PlainText
           color: chip.preview.fg
-          font.family: Style.font.family
-          font.pixelSize: Style.font.body
+          font.family: Commons.Style.font.family
+          font.pixelSize: Commons.Style.font.body
         }
         Rectangle {
           anchors.right: parent.right
-          anchors.rightMargin: Style.spacing.md
+          anchors.rightMargin: Commons.Style.spacing.md
           anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(9)
+          width: Commons.Style.space(9)
           height: width
           radius: width / 2
           color: chip.preview.accent
@@ -78,13 +77,13 @@ Flow {
       Text {
         id: label
         anchors.top: swatch.bottom
-        anchors.topMargin: Style.spacing.sm
+        anchors.topMargin: Commons.Style.spacing.sm
         anchors.horizontalCenter: parent.horizontalCenter
         text: chip.isAuto ? "Auto" : chip.preview.label
         textFormat: Text.PlainText
         color: chip.selected ? Commons.Color.foreground : Commons.Color.muted
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
+        font.family: Commons.Style.font.family
+        font.pixelSize: Commons.Style.font.caption
         font.bold: chip.selected
       }
 

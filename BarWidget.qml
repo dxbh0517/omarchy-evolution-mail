@@ -6,23 +6,50 @@
 //   right   Open Mail (the panel when not installed yet)
 // States: setup / building / idle / unread / stopped / error (Service).
 import QtQuick
-import qs.Commons
 import qs.Commons as Commons
-import qs.Ui
+import qs.Ui as Ui
 import "Format.js" as Format
 import "Contrast.js" as Contrast
 
-BarWidget {
+Ui.BarWidget {
   id: root
-  moduleName: "dxbh.evolution-mail"
+  moduleName: "io.github.dxbh0517.evolution-mail"
 
-  readonly property string pluginId: "dxbh.evolution-mail"
-  readonly property var service: bar && bar.shell && typeof bar.shell.serviceFor === "function"
-    ? bar.shell.serviceFor(root.pluginId) : null
+  readonly property string pluginId: "io.github.dxbh0517.evolution-mail"
+  // Our own service, through the capability-scoped shell facade. Services
+  // load lazily and may arrive after the widget, so the lookup retries.
+  property var service: null
+  // True while a fullscreen window covers the bar (Omarchy 4.6+ hosts).
+  readonly property bool underFullscreen: bar !== null && ("underFullscreen" in bar) && bar.underFullscreen === true
   readonly property string mailState: service ? service.installState : "setup"
   readonly property int unreadTotal: service ? service.unreadTotal : 0
   readonly property string badge: mailState === "unread" ? Format.badgeText(unreadTotal) : ""
   readonly property bool showPill: badge !== "" && !vertical
+  // A vertical bar has no room for a count: a dot marks unread mail instead.
+  readonly property bool showDot: badge !== "" && vertical
+
+  function resolveService() {
+    var shell = bar ? bar.shell : null
+    var found = shell && typeof shell.serviceFor === "function" ? shell.serviceFor(root.pluginId) : null
+    if (found !== root.service)
+      root.service = found
+    serviceRetry.tries = 0
+    serviceRetry.running = !found && bar !== null
+  }
+
+  Timer {
+    id: serviceRetry
+    property int tries: 0
+    interval: 250
+    repeat: true
+    onTriggered: {
+      tries++
+      root.resolveService()
+      // Give up after a minute; the next bar change tries again.
+      if (tries > 240)
+        running = false
+    }
+  }
 
   // Shape contract for shell.summon/hide/toggle (Bar.findPanelWidget).
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
@@ -55,10 +82,14 @@ BarWidget {
     root.toggle()
   }
 
-  implicitWidth: button.implicitWidth + (showPill ? pill.width + Style.space(2) : 0)
-  implicitHeight: button.implicitHeight
+  implicitWidth: content.width
+  implicitHeight: content.height
 
-  onBarChanged: injectPanel()
+  Component.onCompleted: resolveService()
+  onBarChanged: {
+    resolveService()
+    injectPanel()
+  }
   onSettingsChanged: injectPanel()
   onServiceChanged: injectPanel()
 
@@ -73,15 +104,31 @@ BarWidget {
     }
   }
 
-  BarIconButton {
+  // The icon and its unread pill grow away from the bar's fixed edge, so the
+  // edge the host anchors stays put when the count appears (fixedEdge).
+  Item {
+    id: content
+    width: root.vertical ? button.implicitWidth
+      : button.implicitWidth + (root.showPill ? pill.width - Commons.Style.space(4) : 0)
+    height: button.implicitHeight
+    x: root.vertical ? (root.width - width) / 2
+      : root.fixedEdge === "end" ? root.width - width
+      : root.fixedEdge === "center" ? (root.width - width) / 2 : 0
+    y: !root.vertical ? (root.height - height) / 2
+      : root.fixedEdge === "end" ? root.height - height
+      : root.fixedEdge === "center" ? (root.height - height) / 2 : 0
+  }
+
+  Ui.BarIconButton {
     id: button
     objectName: "barButton"
-    anchors.left: parent.left
-    anchors.top: parent.top
-    anchors.bottom: parent.bottom
+    x: content.x
+    y: content.y
+    width: implicitWidth
+    height: content.height
     bar: root.bar
     text: Format.glyphFor(root.mailState)
-    slotSize: Style.bar.statusSlot
+    slotSize: Commons.Style.bar.statusSlot
     // Stopped and setup read quieter; error takes the bar's urgent colour.
     dimmed: root.mailState === "stopped" || root.mailState === "setup" || root.mailState === "building"
     active: root.mailState === "error"
@@ -95,13 +142,13 @@ BarWidget {
   Rectangle {
     id: pill
     objectName: "unreadPill"
-    visible: root.showPill
+    visible: root.showPill && !root.underFullscreen
     anchors.left: button.right
-    anchors.leftMargin: -Style.space(4)
-    anchors.verticalCenter: parent.verticalCenter
+    anchors.leftMargin: -Commons.Style.space(4)
+    anchors.verticalCenter: button.verticalCenter
     scale: button.pressScale
-    height: Math.max(Style.space(14), pillText.implicitHeight + Style.space(2))
-    width: Math.max(height, pillText.implicitWidth + Style.space(10))
+    height: Math.max(Commons.Style.space(14), pillText.implicitHeight + Commons.Style.space(2))
+    width: Math.max(height, pillText.implicitWidth + Commons.Style.space(10))
     radius: height / 2
     color: Commons.Color.accent
 
@@ -111,10 +158,26 @@ BarWidget {
       text: root.badge
       textFormat: Text.PlainText
       color: Contrast.textOn(String(Commons.Color.accent))
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
+      font.family: Commons.Style.font.family
+      font.pixelSize: Commons.Style.font.caption
       font.bold: true
       font.features: { "tnum": 1 }
     }
+  }
+
+  // Vertical bars: an accent dot on the icon's corner marks unread mail.
+  Rectangle {
+    id: dot
+    objectName: "unreadDot"
+    visible: root.showDot && !root.underFullscreen
+    width: Commons.Style.space(6)
+    height: width
+    radius: width / 2
+    color: Commons.Color.accent
+    border.width: 1
+    border.color: root.bar && root.bar.background !== undefined ? root.bar.background : "transparent"
+    x: button.x + button.width - width - Commons.Style.space(3)
+    y: button.y + Commons.Style.space(3)
+    scale: button.pressScale
   }
 }

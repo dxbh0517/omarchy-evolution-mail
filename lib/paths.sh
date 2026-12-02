@@ -13,7 +13,7 @@
 #   DXBH_EVOLUTION_MAIL_STATE_DIR     runtime state dir (state.json)
 #   DXBH_EVOLUTION_MAIL_RUNTIME_UNIT_DIR  where runtime masks live
 
-DX_ID="dxbh.evolution-mail"
+DX_ID="io.github.dxbh0517.evolution-mail"
 DX_NAME="dxbh-evolution-mail"
 DX_APP_ID="org.dxbh.EvolutionMail"
 DX_SCHEMA="org.dxbh.EvolutionMail"

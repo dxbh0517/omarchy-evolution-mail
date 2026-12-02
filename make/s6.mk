@@ -19,10 +19,10 @@ ci-validate:
 # shell, so it runs without Omarchy. Fails only on errors, like qmllint-s5.
 # The theme-preview drift check is part of the same gate.
 qmllint-ci:
-	@echo "==> qmllint plugin/ (stub imports)"
-	qmllint -I "$(REPO)/tests/qml/imports" $(wildcard $(REPO)/plugin/*.qml) $(wildcard $(REPO)/plugin/*.js) >/dev/null
-	bash -n "$(REPO)/plugin/bootstrap-run.sh"
-	python3 -I "$(REPO)/tests/qml/check_theme_previews.py" "$(REPO)/plugin/Format.js" "$(REPO)/data/themes"
+	@echo "==> qmllint *.qml (stub imports)"
+	qmllint -I "$(REPO)/tests/qml/imports" $(wildcard $(REPO)/*.qml) $(wildcard $(REPO)/*.js) >/dev/null
+	bash -n "$(REPO)/bootstrap-run.sh"
+	python3 -I "$(REPO)/tests/qml/check_theme_previews.py" "$(REPO)/Format.js" "$(REPO)/data/themes"
 
 # Like S1's `shellcheck`, but a missing shellcheck is a failure, not a skip.
 shellcheck-ci:

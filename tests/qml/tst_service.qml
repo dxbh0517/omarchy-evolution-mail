@@ -6,7 +6,7 @@ import QtQuick
 import QtTest
 import Quickshell
 import qs.Commons as Commons
-import "../../plugin" as Mail
+import "../.." as Mail
 
 TestCase {
   id: tc
@@ -46,7 +46,7 @@ TestCase {
   function test_paths_follow_the_contract() {
     var s = make()
     compare(s.stateFile, "/run/user/1000/dxbh-evolution-mail/state.json")
-    verify(s.bootstrapScript.indexOf("/plugin/bootstrap-run.sh") > 0)
+    compare(s.bootstrapScript, s.pluginDir + "/bootstrap-run.sh")
   }
 
   function test_states_from_fixtures() {

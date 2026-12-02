@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Format.THEME_PREVIEWS copies three colours per palette from S4's CSS.
 
-usage: check_theme_previews.py plugin/Format.js data/themes
+usage: check_theme_previews.py Format.js data/themes
 Exit 1 when any preview drifted from its data/themes/<name>.css token.
 """
 import pathlib

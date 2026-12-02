@@ -41,10 +41,10 @@ echo "  case: rm -rf (git-managed remove)"
 
 echo "  case: rename to .<id>.bak.* (non-git remove)"
 ( setup_case
-  mv "$PLUGIN" "$T_ROOT/plugins/.dxbh.evolution-mail.bak.$(date +%s)"
+  mv "$PLUGIN" "$T_ROOT/plugins/.io.github.dxbh0517.evolution-mail.bak.$(date +%s)"
   "$REAP" >/dev/null 2>&1
   assert_torn_down bak-rename
-  t_check "bak folder itself left alone" test -d "$(echo "$T_ROOT"/plugins/.dxbh.evolution-mail.bak.*)"
+  t_check "bak folder itself left alone" test -d "$(echo "$T_ROOT"/plugins/.io.github.dxbh0517.evolution-mail.bak.*)"
   t_done ) || exit 1
 
 echo "  case: fast re-add inside the debounce window"

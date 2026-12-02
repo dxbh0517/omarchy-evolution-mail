@@ -8,8 +8,8 @@ CONTRACT change agreed by all slices that consume it. Source: PLAN.md §2
 
 | Thing | Value |
 |---|---|
-| Plugin id | `dxbh.evolution-mail` |
-| Bar widget `moduleName` | `dxbh.evolution-mail` |
+| Plugin id | `io.github.dxbh0517.evolution-mail` |
+| Bar widget `moduleName` | `io.github.dxbh0517.evolution-mail` |
 | Service IPC target | `dxbh-evolution-mail` |
 | GApplication id / desktop id / icon / D-Bus name | `org.dxbh.EvolutionMail` |
 | Wrapper | `~/.local/bin/evolution-mail` |
