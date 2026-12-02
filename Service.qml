@@ -96,11 +96,8 @@ Item {
   readonly property string omarchyAccent: String(Commons.Color.accent)
   readonly property string omarchyMonoFont: Commons.Style.fontFamily
 
-  // Notifications DND from the first-party service; the module plays sounds,
-  // so this is exposed for the panel only (PLAN §8.M, documented gap).
-  readonly property var notificationsService: shell && typeof shell.firstPartyServiceFor === "function"
-    ? shell.firstPartyServiceFor("omarchy.notifications") : null
-  readonly property bool doNotDisturb: notificationsService ? notificationsService.doNotDisturb === true : false
+  // No Do Not Disturb lookup: third-party plugins may only reach their own
+  // service (PluginShellApi). The new-mail sound follows its own switch.
 
   // ---- Bar text helpers (also the IPC answers)
   function badgeText() { return Format.badgeText(installState === "unread" ? unreadTotal : 0) }

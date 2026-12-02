@@ -151,14 +151,4 @@ Column {
   SwitchRow { label: "Play a sound for new mail"; key: "notify-sound"; fallback: true }
   SwitchRow { label: "Show senders and subjects here"; key: "bar-show-preview"; fallback: true }
   SwitchRow { label: "Keep checking mail when closed"; key: "keep-running"; fallback: true }
-  Text {
-    visible: root.service ? root.service.doNotDisturb === true : false
-    width: parent.width
-    wrapMode: Text.Wrap
-    text: "Do Not Disturb is on. Omarchy holds the banners; the sound follows the switch above."
-    textFormat: Text.PlainText
-    color: Commons.Color.muted
-    font.family: Commons.Style.font.family
-    font.pixelSize: Commons.Style.font.bodySmall
-  }
 }

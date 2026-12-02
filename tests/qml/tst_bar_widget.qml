@@ -25,7 +25,6 @@ TestCase {
       property var prefs: ({})
       property string activeTheme: "nightfall"
       property string systemColorScheme: "prefer-dark"
-      property bool doNotDisturb: false
       property int opens: 0
       property int checks: 0
       function openMail() { opens++; return true }

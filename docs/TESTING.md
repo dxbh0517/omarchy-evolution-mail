@@ -169,10 +169,9 @@ same `IpcHandler` target through the live Omarchy shell is an S7 check.
 
 ### Known gaps
 
-- **Do Not Disturb (PLAN §8.M).** The Service reads `doNotDisturb` from
-  `omarchy.notifications` and the panel shows a note. Sound is played by the
-  module and follows `notify-sound` only; the module does not see Omarchy's
-  DND in v1.
+- **Do Not Disturb (PLAN §8.M).** Omarchy 4.5+ limits third-party plugins to
+  their own service, so the plugin does not read Omarchy's DND state. The
+  new-mail sound is played by the module and follows `notify-sound` only.
 - **Real Omarchy widgets are not instantiated in tests.** The stubs mirror
   only the properties and signals the plugin uses. Layout and material are
   checked by hand (DESIGN C1–C5 screenshots).
