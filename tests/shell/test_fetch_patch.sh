@@ -90,4 +90,59 @@ printf '0001-two.patch\n' >"$T_ROOT/patches/fakecomp/series"
 t_rc "patches-check skips without tarballs" 0 "$ctl" patches-check
 t_rc "patches-check exit 2 when tarballs required" 2 env DXBH_EVOLUTION_MAIL_REQUIRE_TARBALLS=1 "$ctl" patches-check
 
+# Bounded downloads: an oversized body is cut at the cap and nothing is kept.
+mklock "$sha"
+t_rc "oversized mirror tarball rejected" 1 \
+  env DXBH_EVOLUTION_MAIL_TARBALL_DIR="$mirror" DXBH_EVOLUTION_MAIL_FETCH_MAX_BYTES=64 "$ctl" fetch
+t_check "no tarball kept after size cap" t_gone "$tarball"
+t_check "no partial file after size cap" t_gone "$tarball.part"
+
+# A server that streams forever (fake curl ignoring --max-filesize): head -c
+# stops it at cap+1 bytes and the partial file is removed.
+fakebin="$T_ROOT/fakebin"
+mkdir -p "$fakebin"
+cat >"$fakebin/curl" <<'C'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE_CURL_ARGS"
+exec yes x
+C
+chmod +x "$fakebin/curl"
+export FAKE_CURL_ARGS="$T_ROOT/curl-args"
+t_rc "endless body stopped at the cap" 1 \
+  env PATH="$fakebin:$PATH" DXBH_EVOLUTION_MAIL_FETCH_MAX_BYTES=4096 "$ctl" fetch
+t_check "no tarball kept after endless body" t_gone "$tarball"
+t_check "no partial file after endless body" t_gone "$tarball.part"
+t_check "curl gets a size limit" grep -qx -- --max-filesize "$FAKE_CURL_ARGS"
+t_check "curl gets a deadline" grep -qx -- --max-time "$FAKE_CURL_ARGS"
+t_check "curl gets a stall limit" grep -qx -- --speed-time "$FAKE_CURL_ARGS"
+
+# A stalled server: curl reports a timeout (28); the partial file goes away.
+cat >"$fakebin/curl" <<'C'
+#!/usr/bin/env bash
+printf 'partial'
+exit 28
+C
+out="$(PATH="$fakebin:$PATH" "$ctl" fetch 2>&1)"; rc=$?
+t_eq "stalled download fails" "$rc" 1
+t_check "stall is reported as a timeout" grep -q "timed out or stalled" <<<"$out"
+t_check "no partial file after stall" t_gone "$tarball.part"
+
+# A server that never finishes: timeout(1) ends it at the deadline.
+cat >"$fakebin/curl" <<'C'
+#!/usr/bin/env bash
+printf 'partial'
+exec sleep 30
+C
+start=$(date +%s)
+out="$(PATH="$fakebin:$PATH" DXBH_EVOLUTION_MAIL_FETCH_DEADLINE=2 "$ctl" fetch 2>&1)"; rc=$?
+t_eq "hung download fails" "$rc" 1
+t_check "hung download ends near the deadline" test $(( $(date +%s) - start )) -lt 10
+t_check "hang is reported as a timeout" grep -q "timed out or stalled" <<<"$out"
+t_check "no partial file after hang" t_gone "$tarball.part"
+
+# The deadline is shared by all archives; an exhausted one stops before curl.
+t_rc "invalid deadline rejected" 1 \
+  env PATH="$fakebin:$PATH" DXBH_EVOLUTION_MAIL_FETCH_DEADLINE=0 "$ctl" fetch
+t_check "no partial file after deadline" t_gone "$tarball.part"
+
 t_done
