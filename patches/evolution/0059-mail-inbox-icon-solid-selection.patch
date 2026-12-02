@@ -1,0 +1,365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 13:54:39 -0500
+Subject: [PATCH] mail: plain inbox icon, solid selection, tidier bundle
+ senders
+
+Ship a plain tray "dx-inbox-symbolic" for Inbox folders (some icon themes
+draw mail-inbox with a download arrow); paint selected table rows solid so
+the list's selection matches the sidebar's tint; bundle sender summaries
+drop a tagline after " | " or " - " in a display name; the top bar keeps a
+16px gap after its last button.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A3, A4, A6
+Patch-Name: mail-inbox-icon-solid-selection
+---
+ data/icons/CMakeLists.txt                     |  1 +
+ ...lor_actions_scalable_dx-inbox-symbolic.svg |  5 ++
+ src/e-util/e-table-item.c                     | 11 +--
+ src/mail/e-mail-categories.c                  | 16 +++-
+ src/mail/e-mail-list-header.c                 | 28 +++++++
+ src/mail/e-mail-reply-bar.c                   | 24 ++++++
+ src/mail/em-folder-utils.c                    |  2 +-
+ src/mail/message-list.c                       | 76 +++++++++++++++++--
+ src/modules/mail/e-mail-shell-sidebar.c       |  8 +-
+ src/shell/e-shell-topbar.c                    |  2 +-
+ 10 files changed, 154 insertions(+), 19 deletions(-)
+ create mode 100644 data/icons/hicolor_actions_scalable_dx-inbox-symbolic.svg
+
+diff --git a/data/icons/CMakeLists.txt b/data/icons/CMakeLists.txt
+index fc7144cdf3f9497f241817658c040d408fa120d9..d87c679d974f2ebae7371155cf8700938da8bff8 100644
+--- a/data/icons/CMakeLists.txt
++++ b/data/icons/CMakeLists.txt
+@@ -116,6 +116,7 @@ set(private_icons
+ 	hicolor_actions_scalable_go-today-symbolic.svg
+ 	hicolor_actions_scalable_mail-archive-symbolic.svg
+ 	hicolor_actions_scalable_dx-mail-reply-symbolic.svg
++	hicolor_actions_scalable_dx-inbox-symbolic.svg
+ 	hicolor_actions_scalable_dx-mail-reply-all-symbolic.svg
+ 	hicolor_actions_scalable_mail-inbox-symbolic.svg
+ 	hicolor_actions_scalable_mail-mark-junk-symbolic.svg
+diff --git a/data/icons/hicolor_actions_scalable_dx-inbox-symbolic.svg b/data/icons/hicolor_actions_scalable_dx-inbox-symbolic.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..fcb9aa29a5ea81e299b8aff1e87ca4763717f06f
+--- /dev/null
++++ b/data/icons/hicolor_actions_scalable_dx-inbox-symbolic.svg
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!-- SPDX-License-Identifier: LGPL-2.1-or-later. dxbh evolution-mail: plain inbox tray. -->
++<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
++  <path fill="#2e3436" fill-rule="evenodd" d="M2.5 2.5h11A1.5 1.5 0 0 1 15 4v8a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12V4a1.5 1.5 0 0 1 1.5-1.5zm0 1.5v5h3.4l1 1.5h2.2l1-1.5h3.4V4zm0 6.5V12h11v-1.5h-2.6l-1 1.5H6.1l-1-1.5z"/>
++</svg>
+diff --git a/src/e-util/e-table-item.c b/src/e-util/e-table-item.c
+index 8a3b238ff61685530062f4c605aeac61a212ffa9..9d01f98128c3556c3332dd60fcc976e78313f5ab 100644
+--- a/src/e-util/e-table-item.c
++++ b/src/e-util/e-table-item.c
+@@ -2105,17 +2105,14 @@ eti_draw (GnomeCanvasItem *item,
+ 			cairo_pattern_add_color_stop_rgba (
+ 				pat, 0.0, background.red,
+ 				background.green,
+-				background.blue, selected ? 0.8: 1.0);
+-			if (selected)
+-				cairo_pattern_add_color_stop_rgba (
+-					pat, 0.5, background.red,
+-					background.green,
+-					background.blue, 0.9);
++				background.blue, 1.0);
+ 
+ 			cairo_pattern_add_color_stop_rgba (
+ 				pat, 1, background.red,
+ 				background.green,
+-				background.blue, selected ? 0.8 : 1.0);
++				background.blue, 1.0);
++			/* Solid: a see-through selection came out lighter than the
++			 * same colour elsewhere (sidebar), so tints did not match. */
+ 			cairo_rectangle (cr, x1, y1, ecol->width, height - 1);
+ 			cairo_set_source (cr, pat);
+ 			cairo_fill_preserve (cr);
+diff --git a/src/mail/e-mail-categories.c b/src/mail/e-mail-categories.c
+index 92c708195bdf3fca000882271dabdf13766f1dc7..9cd4307301ac656f95966084c9b84d0d55a7c53e 100644
+--- a/src/mail/e-mail-categories.c
++++ b/src/mail/e-mail-categories.c
+@@ -482,7 +482,19 @@ summarize_senders (CamelFolder *folder,
+ 		cia = camel_internet_address_new ();
+ 		if (from && camel_address_unformat (CAMEL_ADDRESS (cia), from) > 0 &&
+ 		    camel_internet_address_get (cia, 0, &name, &addr)) {
+-			const gchar *shown = (name && *name) ? name : addr;
++			const gchar *full = (name && *name) ? name : addr;
++			gchar *shown = NULL;
++
++			/* Some senders put a tagline in their name ("Brand |
++			 * Daily news", "Brand - Deals"): keep the brand. */
++			if (full && *full) {
++				const gchar *cut = strstr (full, " | ");
++
++				if (!cut)
++					cut = strstr (full, " - ");
++				shown = cut && cut > full ? g_strndup (full, cut - full) : g_strdup (full);
++				g_strstrip (shown);
++			}
+ 
+ 			if (shown && *shown) {
+ 				gchar *key = g_utf8_casefold (shown, -1);
+@@ -497,6 +509,8 @@ summarize_senders (CamelFolder *folder,
+ 					g_free (key);
+ 				}
+ 			}
++
++			g_free (shown);
+ 		}
+ 
+ 		g_object_unref (cia);
+diff --git a/src/mail/e-mail-list-header.c b/src/mail/e-mail-list-header.c
+index 20e877f0c2bd883c6cd4fd9e9e213c85d2a45a80..8a306c67ae081079691919f93445ab0bd4db59dd 100644
+--- a/src/mail/e-mail-list-header.c
++++ b/src/mail/e-mail-list-header.c
+@@ -578,6 +578,7 @@ create_tabs (HeaderData *hd)
+ 		if (ii == E_MAIL_CATEGORY_PRIMARY) {
+ 			hd->primary_count = gtk_label_new ("");
+ 			add_class (hd->primary_count, "dx-category-count");
++			gtk_widget_set_valign (hd->primary_count, GTK_ALIGN_CENTER);
+ 			gtk_widget_set_no_show_all (hd->primary_count, TRUE);
+ 			gtk_box_pack_start (GTK_BOX (content), hd->primary_count, FALSE, FALSE, 0);
+ 		}
+@@ -592,6 +593,20 @@ create_tabs (HeaderData *hd)
+ 	return box;
+ }
+ 
++/* While the list is scrolled down, ".dx-scrolled" on the section row
++ * draws a hairline under it, so clipped rows read as scrolling under it. */
++static void
++section_row_vadjustment_changed_cb (GtkAdjustment *adjustment,
++				    GtkWidget *row)
++{
++	GtkStyleContext *context = gtk_widget_get_style_context (row);
++
++	if (gtk_adjustment_get_value (adjustment) > gtk_adjustment_get_lower (adjustment))
++		gtk_style_context_add_class (context, "dx-scrolled");
++	else
++		gtk_style_context_remove_class (context, "dx-scrolled");
++}
++
+ static GtkWidget *
+ create_section_row (HeaderData *hd)
+ {
+@@ -765,6 +780,19 @@ e_mail_list_header_new (EMailReader *reader)
+ 	widget = create_section_row (hd);
+ 	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
+ 
++	{
++		GtkWidget *ml = e_mail_reader_get_message_list (reader);
++		GtkWidget *scrolled = ml ? gtk_widget_get_ancestor (ml, GTK_TYPE_SCROLLED_WINDOW) : NULL;
++
++		if (scrolled) {
++			GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (scrolled));
++
++			g_signal_connect_object (vadj, "value-changed",
++				G_CALLBACK (section_row_vadjustment_changed_cb), widget, 0);
++			section_row_vadjustment_changed_cb (vadj, widget);
++		}
++	}
++
+ 	hd->bundles_box = g_object_ref_sink (create_bundles (hd));
+ 
+ 	/* no_show_all leaves the tabs box, the People label, the count
+diff --git a/src/mail/e-mail-reply-bar.c b/src/mail/e-mail-reply-bar.c
+index 074168dfea8af691119cc8102c3c35ee5bb9e3e5..db42f0d4e0ca3d9fe5062e16b58ec4acd769b185 100644
+--- a/src/mail/e-mail-reply-bar.c
++++ b/src/mail/e-mail-reply-bar.c
+@@ -170,6 +170,30 @@ quick_reply_dup_first_name (CamelMimeMessage *message)
+ 			result = g_strdup (start);
+ 
+ 		g_free (tmp);
++
++		/* An organisation, not a person: its first word is part of
++		 * the sender's domain ("Sporting Life" at sportinglife.ca),
++		 * so keep the whole name, shortened if long. */
++		if (result && g_utf8_strlen (result, -1) >= 2 && address && strchr (address, '@')) {
++			gchar *word = g_utf8_casefold (result, -1);
++			gchar *domain = g_utf8_casefold (strchr (address, '@') + 1, -1);
++
++			if (strstr (domain, word)) {
++				gchar *full = g_strstrip (g_strdup (name));
++
++				g_free (result);
++				if (g_utf8_strlen (full, -1) > 24) {
++					/* The placeholder's own "…" ends it. */
++					result = g_strchomp (g_utf8_substring (full, 0, 23));
++					g_free (full);
++				} else {
++					result = full;
++				}
++			}
++
++			g_free (word);
++			g_free (domain);
++		}
+ 	}
+ 
+ 	if (!result && address && *address) {
+diff --git a/src/mail/em-folder-utils.c b/src/mail/em-folder-utils.c
+index 9659b27ad7e65f15893cc961c3942bd19b337583..45c73474034b956ca83623302182c47392eaadcd 100644
+--- a/src/mail/em-folder-utils.c
++++ b/src/mail/em-folder-utils.c
+@@ -585,7 +585,7 @@ em_folder_utils_get_icon_name (guint32 flags)
+ 
+ 	switch (flags & CAMEL_FOLDER_TYPE_MASK) {
+ 		case CAMEL_FOLDER_TYPE_INBOX:
+-			icon_name = "mail-inbox";
++			icon_name = "dx-inbox-symbolic";
+ 			break;
+ 		case CAMEL_FOLDER_TYPE_OUTBOX:
+ 			icon_name = "mail-outbox";
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index dde5ae5aa5cdfb2c226fc927f2e13519c00e3562..24cdebdd49a4512d20106148f0110de72cf673e1 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -1862,6 +1862,61 @@ ml_preview_skip_prefix (const gchar *text,
+  * a row shows words, never markup. A preview that only repeats @subject
+  * is dropped, and one that starts with it loses that part.
+  * Returns a new string, or NULL when nothing is left. */
++/* Newsletters' previews can carry HTML character references ("&#8199;",
++ * "&amp;"): turn the numeric ones and the common named ones into text. */
++static gchar *
++ml_preview_decode_entities (const gchar *text)
++{
++	static const struct { const gchar *name; gunichar c; } named[] = {
++		{ "nbsp", 0xA0 }, { "amp", '&' }, { "lt", '<' }, { "gt", '>' },
++		{ "quot", '"' }, { "apos", '\'' }, { "zwnj", 0x200C }, { "zwj", 0x200D },
++		{ "shy", 0xAD }, { "hellip", 0x2026 }, { "rsquo", 0x2019 }, { "lsquo", 0x2018 },
++		{ "rdquo", 0x201D }, { "ldquo", 0x201C }, { "mdash", 0x2014 }, { "ndash", 0x2013 }
++	};
++	GString *out = g_string_sized_new (strlen (text));
++	const gchar *p = text;
++
++	while (*p) {
++		if (*p == '&') {
++			const gchar *semi = strchr (p, ';');
++
++			if (semi && semi - p > 1 && semi - p <= 10) {
++				gunichar c = 0;
++				guint ii;
++
++				if (p[1] == '#') {
++					gchar *end = NULL;
++					guint64 v = (p[2] == 'x' || p[2] == 'X') ?
++						g_ascii_strtoull (p + 3, &end, 16) :
++						g_ascii_strtoull (p + 2, &end, 10);
++
++					if (end == semi && v > 0 && v < 0x110000)
++						c = (gunichar) v;
++				} else {
++					for (ii = 0; ii < G_N_ELEMENTS (named); ii++) {
++						if ((gsize) (semi - p - 1) == strlen (named[ii].name) &&
++						    strncmp (p + 1, named[ii].name, semi - p - 1) == 0) {
++							c = named[ii].c;
++							break;
++						}
++					}
++				}
++
++				if (c != 0 && g_unichar_validate (c)) {
++					g_string_append_unichar (out, c);
++					p = semi + 1;
++					continue;
++				}
++			}
++		}
++
++		g_string_append_c (out, *p);
++		p++;
++	}
++
++	return g_string_free (out, FALSE);
++}
++
+ static gchar *
+ message_list_clean_preview (const gchar *preview,
+ 			    const gchar *subject)
+@@ -1871,10 +1926,14 @@ message_list_clean_preview (const gchar *preview,
+ 	const gchar *link_close = NULL, *link_end = NULL;
+ 	gboolean space = FALSE;
+ 	gunichar prev = 0;
++	gchar *decoded;
+ 
+ 	if (!preview || !*preview)
+ 		return NULL;
+ 
++	decoded = ml_preview_decode_entities (preview);
++	preview = decoded;
++
+ 	out = g_string_sized_new (strlen (preview));
+ 
+ 	p = preview;
+@@ -1906,12 +1965,15 @@ message_list_clean_preview (const gchar *preview,
+ 			if (close && close[1] == '(') {
+ 				const gchar *end = strchr (close + 2, ')');
+ 
+-				if (end) {
+-					link_close = close;
+-					link_end = end;
+-					p++;
+-					continue;
+-				}
++				/* A preview cut inside the address: no ")" left, so
++				 * the link runs to the end; keep its text only. */
++				if (!end)
++					end = close + strlen (close) - 1;
++
++				link_close = close;
++				link_end = end;
++				p++;
++				continue;
+ 			}
+ 		}
+ 
+@@ -1965,6 +2027,8 @@ message_list_clean_preview (const gchar *preview,
+ 		g_string_erase (out, 0, rest - out->str);
+ 	}
+ 
++	g_free (decoded);
++
+ 	if (!out->len) {
+ 		g_string_free (out, TRUE);
+ 		return NULL;
+diff --git a/src/modules/mail/e-mail-shell-sidebar.c b/src/modules/mail/e-mail-shell-sidebar.c
+index 37619087ea696998041183814144590840e0db22..16992848b57977bdb470c7c10843183bf6082ebb 100644
+--- a/src/modules/mail/e-mail-shell-sidebar.c
++++ b/src/modules/mail/e-mail-shell-sidebar.c
+@@ -27,7 +27,7 @@ static const struct {
+ 	guint32 folder_type;	/* of the default account's folder */
+ 	gboolean show_count;	/* unread; the total for Drafts */
+ } slot_info[N_SLOTS] = {
+-	{ N_("Inbox"), "mail-inbox-symbolic", CAMEL_FOLDER_TYPE_INBOX, TRUE },
++	{ N_("Inbox"), "dx-inbox-symbolic", CAMEL_FOLDER_TYPE_INBOX, TRUE },
+ 	{ N_("Flagged"), "non-starred-symbolic", 0, TRUE },
+ 	{ N_("Snoozed"), "alarm-symbolic", 0, TRUE },
+ 	{ N_("Sent"), "mail-send-symbolic", CAMEL_FOLDER_TYPE_SENT, FALSE },
+@@ -1031,9 +1031,11 @@ mail_shell_sidebar_constructed (GObject *object)
+ 	gtk_level_bar_remove_offset_value (GTK_LEVEL_BAR (widget), GTK_LEVEL_BAR_OFFSET_LOW);
+ 	gtk_level_bar_remove_offset_value (GTK_LEVEL_BAR (widget), GTK_LEVEL_BAR_OFFSET_HIGH);
+ 	gtk_level_bar_remove_offset_value (GTK_LEVEL_BAR (widget), GTK_LEVEL_BAR_OFFSET_FULL);
+-	/* The filled block is "dx-quota-ok" up to 85%, then "dx-quota-warn". */
++	/* The filled block is "dx-quota-ok" up to 85%, "dx-quota-warn" up
++	 * to 95%, then "dx-quota-full". */
+ 	gtk_level_bar_add_offset_value (GTK_LEVEL_BAR (widget), "dx-quota-ok", 0.85);
+-	gtk_level_bar_add_offset_value (GTK_LEVEL_BAR (widget), "dx-quota-warn", 1.0);
++	gtk_level_bar_add_offset_value (GTK_LEVEL_BAR (widget), "dx-quota-warn", 0.95);
++	gtk_level_bar_add_offset_value (GTK_LEVEL_BAR (widget), "dx-quota-full", 1.0);
+ 	gtk_box_pack_start (GTK_BOX (container), widget, FALSE, FALSE, 4);
+ 	gtk_widget_show (widget);
+ 	mail_shell_sidebar->priv->quota_bar = widget;
+diff --git a/src/shell/e-shell-topbar.c b/src/shell/e-shell-topbar.c
+index 003420ffe1de13ad8c8c24be2d90b35a6987818d..4101a67040665b47df105a1c11e9b0a04ece0a65 100644
+--- a/src/shell/e-shell-topbar.c
++++ b/src/shell/e-shell-topbar.c
+@@ -31,7 +31,7 @@
+ #define SEARCH_WIDTH 330
+ #define SEARCH_NEW_SPACING 12
+ #define NEW_MORE_SPACING 8
+-#define END_MARGIN 12
++#define END_MARGIN 16
+ 
+ struct _EShellTopbarPrivate {
+ 	gpointer shell_view;  /* weak pointer */

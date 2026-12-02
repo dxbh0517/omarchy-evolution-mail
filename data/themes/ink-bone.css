@@ -1,0 +1,41 @@
+/* ink-bone — warm paper panes, ink charcoal accent, amber unread. */
+/* SPDX-License-Identifier: MIT */
+/* Palette only: @define-color lines. Rules live in base.css. Token list: docs/DESIGN.md. */
+
+/* Surfaces */
+@define-color dx_window_bg #f4f1ec;
+@define-color dx_view_bg #faf8f5;
+@define-color dx_sidebar_bg #f0ebe4;
+@define-color dx_rail_bg #ebe6df;
+@define-color dx_raised_bg #ffffff;
+@define-color dx_hover_bg #e7e0d6;
+@define-color dx_selected_bg #ddd4c6;
+
+/* Text */
+@define-color dx_text #1f1b16;
+@define-color dx_text_secondary #5a5248;
+@define-color dx_selected_fg #1f1b16;
+@define-color dx_link #2f3b48;
+
+/* Lines */
+@define-color dx_border #d9d0c4;
+@define-color dx_separator #d9d0c4;
+
+/* Accent */
+@define-color dx_accent #2f3b48;
+@define-color dx_on_accent #ffffff;
+@define-color dx_focus_ring #2f3b48;
+@define-color dx_unread #8b4510;
+
+/* Status */
+@define-color dx_danger #a12a1a;
+@define-color dx_on_danger #ffffff;
+@define-color dx_warning #7a5200;
+@define-color dx_success #1f6b38;
+@define-color dx_flag #8b4510;
+
+/* Overlays */
+@define-color dx_tooltip_bg #1f1b16;
+@define-color dx_tooltip_fg #faf8f5;
+@define-color dx_scrollbar #a39889;
+@define-color dx_shadow rgba(31,27,22,0.14);

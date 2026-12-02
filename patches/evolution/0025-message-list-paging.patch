@@ -1,0 +1,557 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:01:28 -0500
+Subject: [PATCH] message-list: load messages in pages of 50
+
+Build rows for the newest 50 messages of the folder or search result and
+load 50 more when the list is scrolled near its end. Big folders (All
+Inboxes here holds 112,000 messages) no longer build a row per message.
+A message asked for by uid, and selected messages, are always kept; new
+mail still appears at the top. message_list_set_page_size() sets the page
+size; 0 turns paging off.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (message list performance)
+Patch-Name: message-list-paging
+---
+ src/mail/message-list.c | 333 +++++++++++++++++++++++++++++++++++++++-
+ src/mail/message-list.h |   3 +
+ 2 files changed, 329 insertions(+), 7 deletions(-)
+
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index cf14c47b506b263adda91bc3d637cb72064dbde8..efb82f5cda2c90c7186c156a6027b52f4eac8102 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -52,6 +52,12 @@
+ #define EXCLUDE_DELETED_MESSAGES_EXPR	"(not (system-flag \"deleted\"))"
+ #define EXCLUDE_JUNK_MESSAGES_EXPR	"(not (system-flag \"junk\"))"
+ 
++/* How many messages a page of the list holds; 0 disables paging. */
++#define MESSAGE_LIST_PAGE_SIZE		50
++
++/* Load the next page when the view is this close to the bottom. */
++#define MESSAGE_LIST_PAGE_MARGIN	200.0
++
+ #define DEFAULT_IMPORTANT_FG_COLOR_LIGHT	"#A7453E"
+ #define DEFAULT_IMPORTANT_FG_COLOR_DARK	"#FF6B6B"
+ 
+@@ -124,6 +130,15 @@ struct _MessageListPrivate {
+ 	GSettings *eds_settings; /* references org.gnome.evolution-data-server schema */
+ 	gchar *user_headers[CAMEL_UTILS_MAX_USER_HEADERS + 1];
+ 	guint user_headers_count; /* how many are set */
++
++	/* Paging: only the newest page_limit messages are listed. */
++	guint page_size; /* 0 = no paging */
++	guint page_limit; /* 0 = unlimited */
++	gboolean has_more; /* the last regen dropped older messages */
++	gint64 page_oldest_date; /* date of the oldest paged message */
++	gboolean paging_keep_scroll; /* next regen loads a page */
++	gchar *paging_select_uid; /* last UID a regen was run for */
++	GtkAdjustment *vadjustment;
+ };
+ 
+ /* XXX Plain GNode suffers from O(N) tail insertions, and that won't
+@@ -168,6 +183,13 @@ struct _RegenData {
+ 	gchar *select_uid;
+ 	gboolean select_all;
+ 	gboolean select_use_fallback;
++
++	/* Paging, captured in the main thread before the regen starts. */
++	guint page_limit;
++	gboolean keep_scroll;
++	GHashTable *keep_uids; /* gchar *~>NULL, never paged out */
++	gboolean has_more;
++	gint64 page_oldest_date;
+ };
+ 
+ enum {
+@@ -522,6 +544,7 @@ regen_data_free (RegenData *regen_data)
+ 	}
+ 
+ 	g_clear_pointer (&regen_data->removed_uids, g_hash_table_unref);
++	g_clear_pointer (&regen_data->keep_uids, g_hash_table_unref);
+ 	g_clear_object (&regen_data->folder);
+ 	g_clear_pointer (&regen_data->expand_state, xmlFreeDoc);
+ 	g_mutex_clear (&regen_data->select_lock);
+@@ -1144,6 +1167,26 @@ message_list_select_uid (MessageList *message_list,
+ 	if (uid != NULL)
+ 		node = g_hash_table_lookup (uid_nodemap, uid);
+ 
++	/* The message can be older than the listed pages.  Regenerate
++	 * the list once for it; the regen keeps the UID it selects. */
++	if (node == NULL && uid != NULL && priv->has_more && !message_list->frozen &&
++	    g_strcmp0 (uid, priv->paging_select_uid) != 0) {
++		CamelMessageInfo *info;
++		gboolean has_regen_task;
++
++		g_mutex_lock (&priv->regen_lock);
++		has_regen_task = priv->regen_task != NULL;
++		g_mutex_unlock (&priv->regen_lock);
++
++		info = has_regen_task ? NULL : camel_folder_get_message_info (priv->folder, uid);
++		if (info != NULL) {
++			g_free (priv->paging_select_uid);
++			priv->paging_select_uid = g_strdup (uid);
++			mail_regen_list (message_list, NULL, NULL);
++			g_object_unref (info);
++		}
++	}
++
+ 	g_mutex_lock (&message_list->priv->regen_lock);
+ 
+ 	/* If we're busy or waiting to regenerate the message list, cache
+@@ -3621,6 +3664,11 @@ message_list_dispose (GObject *object)
+ 	g_clear_pointer (&priv->copy_target_list, gtk_target_list_unref);
+ 	g_clear_pointer (&priv->paste_target_list, gtk_target_list_unref);
+ 
++	if (priv->vadjustment) {
++		g_signal_handlers_disconnect_by_data (priv->vadjustment, message_list);
++		g_clear_object (&priv->vadjustment);
++	}
++
+ 	priv->destroyed = TRUE;
+ 
+ 	if (message_list->priv->folder != NULL)
+@@ -3692,6 +3740,7 @@ message_list_finalize (GObject *object)
+ 	g_free (message_list->search);
+ 	g_free (message_list->frozen_search);
+ 	g_free (message_list->cursor_uid);
++	g_free (message_list->priv->paging_select_uid);
+ 	g_strfreev (message_list->priv->re_prefixes);
+ 	g_strfreev (message_list->priv->re_separators);
+ 
+@@ -3716,12 +3765,73 @@ message_list_finalize (GObject *object)
+ 	G_OBJECT_CLASS (message_list_parent_class)->finalize (object);
+ }
+ 
++/* Loads the next page of messages when the view nears the bottom. */
++static void
++message_list_paging_check_cb (GtkAdjustment *adjustment,
++                              MessageList *message_list)
++{
++	MessageListPrivate *priv = message_list->priv;
++	gboolean has_regen_task;
++
++	if (priv->destroyed || !priv->has_more || !priv->page_limit ||
++	    !priv->folder || message_list->frozen)
++		return;
++
++	if (gtk_adjustment_get_value (adjustment) + gtk_adjustment_get_page_size (adjustment) <
++	    gtk_adjustment_get_upper (adjustment) - MESSAGE_LIST_PAGE_MARGIN)
++		return;
++
++	g_mutex_lock (&priv->regen_lock);
++	has_regen_task = priv->regen_task != NULL;
++	g_mutex_unlock (&priv->regen_lock);
++
++	if (has_regen_task)
++		return;
++
++	priv->page_limit += priv->page_size ? priv->page_size : MESSAGE_LIST_PAGE_SIZE;
++	priv->paging_keep_scroll = TRUE;
++
++	mail_regen_list (message_list, NULL, NULL);
++}
++
++static void
++message_list_vadjustment_notify_cb (MessageList *message_list)
++{
++	MessageListPrivate *priv = message_list->priv;
++	GtkAdjustment *adjustment;
++
++	adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (message_list));
++
++	if (adjustment == priv->vadjustment)
++		return;
++
++	if (priv->vadjustment) {
++		g_signal_handlers_disconnect_by_data (priv->vadjustment, message_list);
++		g_clear_object (&priv->vadjustment);
++	}
++
++	if (adjustment) {
++		priv->vadjustment = g_object_ref (adjustment);
++		g_signal_connect (
++			adjustment, "value-changed",
++			G_CALLBACK (message_list_paging_check_cb), message_list);
++		g_signal_connect (
++			adjustment, "changed",
++			G_CALLBACK (message_list_paging_check_cb), message_list);
++	}
++}
++
+ static void
+ message_list_constructed (GObject *object)
+ {
+ 	/* Chain up to parent's constructed() method. */
+ 	G_OBJECT_CLASS (message_list_parent_class)->constructed (object);
+ 
++	g_signal_connect (
++		object, "notify::vadjustment",
++		G_CALLBACK (message_list_vadjustment_notify_cb), NULL);
++	message_list_vadjustment_notify_cb (MESSAGE_LIST (object));
++
+ 	e_extensible_load_extensions (E_EXTENSIBLE (object));
+ }
+ 
+@@ -4512,6 +4622,8 @@ message_list_init (MessageList *message_list)
+ 	p = message_list->priv;
+ 	p->invisible = gtk_invisible_new ();
+ 	p->destroyed = FALSE;
++	p->page_size = MESSAGE_LIST_PAGE_SIZE;
++	p->page_limit = p->page_size;
+ 	g_object_ref_sink (p->invisible);
+ 	p->any_row_changed = FALSE;
+ 
+@@ -5247,6 +5359,29 @@ message_list_change_first_visible_parent (MessageList *message_list,
+ 	}
+ }
+ 
++/* The date paging sorts by: date sent, or date received without one. */
++static gint64
++ml_paging_info_date (CamelMessageInfo *info)
++{
++	gint64 date;
++
++	date = camel_message_info_get_date_sent (info);
++	if (date <= 0)
++		date = camel_message_info_get_date_received (info);
++
++	return date;
++}
++
++/* Whether @info is older than every message of the current page, so
++ * a change to it does not need a list regen. */
++static gboolean
++message_list_info_is_paged_out (MessageList *message_list,
++                                CamelMessageInfo *info)
++{
++	return message_list->priv->has_more &&
++		ml_paging_info_date (info) < message_list->priv->page_oldest_date;
++}
++
+ static CamelFolderChangeInfo *
+ mail_folder_hide_by_flag (CamelFolder *folder,
+                           MessageList *message_list,
+@@ -5274,7 +5409,8 @@ mail_folder_hide_by_flag (CamelFolder *folder,
+ 		if (node != NULL && info != NULL && (flags & flag) != 0)
+ 			camel_folder_change_info_remove_uid (
+ 				newchanges, changes->uid_changed->pdata[i]);
+-		else if (node == NULL && info != NULL && (flags & flag) == 0)
++		else if (node == NULL && info != NULL && (flags & flag) == 0 &&
++			 !message_list_info_is_paged_out (message_list, info))
+ 			camel_folder_change_info_add_uid (
+ 				newchanges, changes->uid_changed->pdata[i]);
+ 		else
+@@ -5543,6 +5679,12 @@ message_list_set_folder (MessageList *message_list,
+ 	g_free (message_list->cursor_uid);
+ 	message_list->cursor_uid = NULL;
+ 
++	/* Start over with the first page. */
++	message_list->priv->page_limit = message_list->priv->page_size;
++	message_list->priv->has_more = FALSE;
++	message_list->priv->paging_keep_scroll = FALSE;
++	g_clear_pointer (&message_list->priv->paging_select_uid, g_free);
++
+ 	/* Always emit message-selected, event when an account node
+ 	 * (folder == NULL) is selected, so that views know what happened and
+ 	 * can stop all running operations etc. */
+@@ -5841,6 +5983,38 @@ message_list_get_regen_was_folder_changed (MessageList *message_list)
+ 	return message_list->priv->regen_was_folder_changed;
+ }
+ 
++/* Messages per page of the list; 0 when it lists all messages. */
++guint
++message_list_get_page_size (MessageList *message_list)
++{
++	g_return_val_if_fail (IS_MESSAGE_LIST (message_list), 0);
++
++	return message_list->priv->page_size;
++}
++
++/* Lists the newest @page_size messages by date sent, plus the selected
++ * ones, and adds a page on scrolling near the bottom; 0 lists all. */
++void
++message_list_set_page_size (MessageList *message_list,
++                            guint page_size)
++{
++	g_return_if_fail (IS_MESSAGE_LIST (message_list));
++
++	if (message_list->priv->page_size == page_size)
++		return;
++
++	message_list->priv->page_size = page_size;
++	message_list->priv->page_limit = page_size;
++
++	if (message_list->priv->folder == NULL)
++		return;
++
++	if (message_list->frozen == 0)
++		mail_regen_list (message_list, NULL, NULL);
++	else
++		message_list->priv->thaw_needs_regen = TRUE;
++}
++
+ static gboolean
+ on_cursor_activated_idle (gpointer data)
+ {
+@@ -6340,6 +6514,12 @@ message_list_set_search (MessageList *message_list,
+ 		return;
+ 	}
+ 
++	/* A new search starts over with the first page. */
++	if (g_strcmp0 (search, message_list->search) != 0) {
++		message_list->priv->page_limit = message_list->priv->page_size;
++		message_list->priv->paging_keep_scroll = FALSE;
++	}
++
+ 	if (message_list->frozen == 0)
+ 		mail_regen_list (message_list, search ? search : "", NULL);
+ 	else {
+@@ -6410,6 +6590,95 @@ message_list_regen_tweak_search_results (MessageList *message_list,
+ 	g_clear_object (&info);
+ }
+ 
++typedef struct _PageEntry {
++	const gchar *uid;
++	gint64 date;
++} PageEntry;
++
++static gint
++page_entry_compare_newest_first (gconstpointer aa,
++                                 gconstpointer bb)
++{
++	const PageEntry *ea = aa, *eb = bb;
++
++	if (ea->date != eb->date)
++		return ea->date < eb->date ? 1 : -1;
++
++	return g_strcmp0 (ea->uid, eb->uid);
++}
++
++/* Runs in the regen thread.  Returns a new array, borrowing the strings
++ * of @uids, with the newest page_limit messages plus the selected ones,
++ * or NULL when all of @uids fit within the page. */
++static GPtrArray *
++message_list_regen_page_uids (RegenData *regen_data,
++                              CamelFolder *folder,
++                              GPtrArray *uids,
++                              GCancellable *cancellable)
++{
++	GArray *entries;
++	GPtrArray *paged;
++	gchar *select_uid;
++	guint ii;
++
++	regen_data->has_more = FALSE;
++
++	if (regen_data->page_limit == 0 || uids->len <= regen_data->page_limit)
++		return NULL;
++
++	camel_folder_summary_prepare_fetch_all (camel_folder_get_folder_summary (folder), NULL);
++
++	entries = g_array_sized_new (FALSE, FALSE, sizeof (PageEntry), uids->len);
++
++	for (ii = 0; ii < uids->len; ii++) {
++		CamelMessageInfo *info;
++		PageEntry entry;
++
++		if ((ii % 1000) == 0 && g_cancellable_is_cancelled (cancellable))
++			break;
++
++		entry.uid = g_ptr_array_index (uids, ii);
++		entry.date = 0;
++
++		info = camel_folder_get_message_info (folder, entry.uid);
++		if (info != NULL) {
++			entry.date = ml_paging_info_date (info);
++			g_object_unref (info);
++		}
++
++		g_array_append_val (entries, entry);
++	}
++
++	g_array_sort (entries, page_entry_compare_newest_first);
++
++	/* The UID the user asked for may be set while we run. */
++	g_mutex_lock (&regen_data->select_lock);
++	select_uid = g_strdup (regen_data->select_uid);
++	g_mutex_unlock (&regen_data->select_lock);
++
++	paged = g_ptr_array_sized_new (regen_data->page_limit + 1);
++
++	for (ii = 0; ii < entries->len; ii++) {
++		const PageEntry *entry = &g_array_index (entries, PageEntry, ii);
++
++		if (ii < regen_data->page_limit ||
++		    g_strcmp0 (entry->uid, select_uid) == 0 ||
++		    (regen_data->keep_uids != NULL &&
++		     g_hash_table_contains (regen_data->keep_uids, entry->uid)))
++			g_ptr_array_add (paged, (gpointer) entry->uid);
++	}
++
++	regen_data->has_more = TRUE;
++	if (entries->len > 0)
++		regen_data->page_oldest_date = g_array_index (entries, PageEntry,
++			MIN (regen_data->page_limit, entries->len) - 1).date;
++
++	g_array_free (entries, TRUE);
++	g_free (select_uid);
++
++	return paged;
++}
++
+ static void
+ message_list_regen_thread (GTask *task,
+                            gpointer source_object,
+@@ -6418,7 +6687,7 @@ message_list_regen_thread (GTask *task,
+ {
+ 	MessageList *message_list;
+ 	RegenData *regen_data;
+-	GPtrArray *uids = NULL, *searchuids = NULL;
++	GPtrArray *uids = NULL, *searchuids = NULL, *paged_uids = NULL;
+ 	CamelMessageInfo *info;
+ 	CamelFolder *folder;
+ 	GNode *cursor;
+@@ -6554,6 +6823,21 @@ message_list_regen_thread (GTask *task,
+ 	if (uids == NULL)
+ 		goto exit_successfully;
+ 
++	/* Keep only the newest page of messages; the rest is listed when
++	 * the user scrolls down.  Messages are threaded within the page. */
++	paged_uids = message_list_regen_page_uids (regen_data, folder, uids, cancellable);
++
++	if (g_task_return_error_if_cancelled (task))
++		goto exit;
++
++	if (paged_uids != NULL) {
++		/* The 'uids' are freed below through 'searchuids', or
++		 * as 'uids' when it is not a search result. */
++		if (searchuids == NULL)
++			searchuids = uids;
++		uids = paged_uids;
++	}
++
+ 	camel_folder_sort_uids (folder, uids);
+ 
+ 	/* update/build a new tree */
+@@ -6593,6 +6877,8 @@ message_list_regen_thread (GTask *task,
+ exit_successfully:
+ 	g_task_return_boolean (task, TRUE);
+ exit:
++	if (paged_uids != NULL)
++		g_ptr_array_unref (paged_uids);
+ 	if (searchuids != NULL)
+ 		g_ptr_array_unref (searchuids);
+ 	else if (uids != NULL)
+@@ -6765,6 +7051,8 @@ message_list_regen_done_cb (GObject *source_object,
+ 	ETree *tree;
+ 	ETreeTableAdapter *adapter;
+ 	gboolean was_searching, is_searching;
++	gboolean keep_view;
++	gdouble scroll_value = -1.0;
+ 	gint row_count;
+ 	const gchar *start_selection_uid = NULL, *last_row_uid = NULL; /* These are in Camel's string pool */
+ 	GError *local_error = NULL;
+@@ -6808,9 +7096,17 @@ message_list_regen_done_cb (GObject *source_object,
+ 	tree = E_TREE (message_list);
+ 	adapter = e_tree_get_table_adapter (tree);
+ 
++	message_list->priv->has_more = regen_data->has_more;
++	message_list->priv->page_oldest_date = regen_data->page_oldest_date;
++
++	/* Loading a page keeps the view where the user scrolled to. */
++	keep_view = regen_data->folder_changed || regen_data->keep_scroll;
++	if (regen_data->keep_scroll && message_list->priv->vadjustment)
++		scroll_value = gtk_adjustment_get_value (message_list->priv->vadjustment);
++
+ 	/* Show the cursor unless we're responding to a
+ 	 * "folder-changed" signal from our CamelFolder. */
+-	if (!regen_data->folder_changed)
++	if (!keep_view)
+ 		e_tree_show_cursor_after_reflow (tree);
+ 
+ 	g_signal_handlers_block_by_func (
+@@ -6893,7 +7189,7 @@ message_list_regen_done_cb (GObject *source_object,
+ 			regen_data->thread_tree,
+ 			regen_data->thread_flat,
+ 			regen_data->thread_latest,
+-			regen_data->folder_changed);
++			keep_view);
+ 
+ 		if (forcing_expand_state) {
+ 			if (message_list->priv->folder != NULL && tree != NULL)
+@@ -6928,7 +7224,7 @@ message_list_regen_done_cb (GObject *source_object,
+ 
+ 		/* Show the cursor unless we're responding to a
+ 		 * "folder-changed" signal from our CamelFolder. */
+-		if (regen_data->folder_changed && table_item != NULL)
++		if (keep_view && table_item != NULL)
+ 			table_item->queue_show_cursor = FALSE;
+ 
+ 		e_table_item_thaw (table_item);
+@@ -6973,7 +7269,7 @@ message_list_regen_done_cb (GObject *source_object,
+ 
+ 				/* Show the cursor unless we're responding to a
+ 				 * "folder-changed" signal from our CamelFolder. */
+-				if (regen_data->folder_changed && table_item != NULL)
++				if (keep_view && table_item != NULL)
+ 					table_item->queue_show_cursor = FALSE;
+ 
+ 				e_table_item_thaw (table_item);
+@@ -6990,10 +7286,13 @@ message_list_regen_done_cb (GObject *source_object,
+ 		build_flat (
+ 			message_list,
+ 			regen_data->summary,
+-			regen_data->folder_changed,
++			keep_view,
+ 			regen_data->removed_uids);
+ 	}
+ 
++	if (scroll_value >= 0.0 && message_list->priv->vadjustment)
++		gtk_adjustment_set_value (message_list->priv->vadjustment, scroll_value);
++
+ 	row_count = e_table_model_row_count (E_TABLE_MODEL (adapter));
+ 
+ 	if (start_selection_uid) {
+@@ -7179,6 +7478,26 @@ message_list_regen_idle_cb (gpointer user_data)
+ 	if (regen_data->select_unread)
+ 		message_list_set_regen_selects_unread (message_list, FALSE);
+ 
++	regen_data->page_limit = message_list->priv->page_limit;
++	regen_data->keep_scroll = message_list->priv->paging_keep_scroll;
++	message_list->priv->paging_keep_scroll = FALSE;
++
++	/* The shown and the selected messages stay listed. */
++	if (regen_data->page_limit > 0) {
++		GPtrArray *selected;
++		guint ii;
++
++		regen_data->keep_uids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++
++		if (message_list->cursor_uid != NULL)
++			g_hash_table_add (regen_data->keep_uids, g_strdup (message_list->cursor_uid));
++
++		selected = message_list_get_selected (message_list);
++		for (ii = 0; selected != NULL && ii < selected->len; ii++)
++			g_hash_table_add (regen_data->keep_uids, g_strdup (g_ptr_array_index (selected, ii)));
++		g_clear_pointer (&selected, g_ptr_array_unref);
++	}
++
+ 	searching = message_list_is_searching (message_list);
+ 
+ 	adapter = e_tree_get_table_adapter (E_TREE (message_list));
+diff --git a/src/mail/message-list.h b/src/mail/message-list.h
+index 7a5c4120c0297aaee49682f99e0161959c633a05..119b2ed4e98333f4f082bea78a5bc7d11a113a78 100644
+--- a/src/mail/message-list.h
++++ b/src/mail/message-list.h
+@@ -189,6 +189,9 @@ void		message_list_set_regen_selects_unread
+ 						 gboolean regen_selects_unread);
+ gboolean	message_list_get_regen_was_folder_changed
+ 						(MessageList *message_list);
++guint		message_list_get_page_size	(MessageList *message_list);
++void		message_list_set_page_size	(MessageList *message_list,
++						 guint page_size);
+ void		message_list_freeze		(MessageList *message_list);
+ void		message_list_thaw		(MessageList *message_list);
+ GPtrArray *	message_list_get_selected	(MessageList *message_list);

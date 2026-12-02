@@ -139,5 +139,20 @@ dx_accent_css (const gchar *accent,
 		g_string_append_printf (css, "@define-color dx_unread %s;\n", hex);
 	}
 
+	/* One accent: the selection is a tint of it over the view, so a
+	 * selected row never shows a second hue. Light views take less of the
+	 * accent than dark ones so the row text keeps its contrast. */
+	if (dx_color_parse (view_bg, &view)) {
+		g_autofree gchar *tint = NULL;
+		gdouble share = dx_color_luminance (&view) < 0.18 ? 0.18 : 0.16;
+		DxRgb mix;
+
+		mix.r = (guint8) (acc.r * share + view.r * (1.0 - share) + 0.5);
+		mix.g = (guint8) (acc.g * share + view.g * (1.0 - share) + 0.5);
+		mix.b = (guint8) (acc.b * share + view.b * (1.0 - share) + 0.5);
+		tint = dx_color_to_hex (&mix);
+		g_string_append_printf (css, "@define-color dx_selected_bg %s;\n", tint);
+	}
+
 	return g_string_free (css, FALSE);
 }

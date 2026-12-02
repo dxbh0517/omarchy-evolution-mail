@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh0517 <dxbh0517@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 01:29:54 -0500
+Subject: [PATCH] message-list: drop header and status column in the vertical
+ view
+
+The vertical view draws one three-line composite cell per row with its own
+unread dot. A Status column of empty circles and a lone "Messages" header
+add chrome without information. Put the star after the message cell and
+hide the header while the vertical view is active.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A4 (three-line rows, no column chrome)
+Patch-Name: message-list-vertical-view-chrome
+---
+ data/views/mail/Wide_View_Normal.galview |  7 +++---
+ data/views/mail/Wide_View_Sent.galview   |  7 +++---
+ src/e-util/e-tree.c                      | 29 +++++++++++++++++++++++-
+ src/e-util/e-tree.h                      |  2 ++
+ src/mail/e-mail-paned-view.c             |  6 +++++
+ 5 files changed, 44 insertions(+), 7 deletions(-)
+
+diff --git a/data/views/mail/Wide_View_Normal.galview b/data/views/mail/Wide_View_Normal.galview
+index 9baed882a65f6e05d12b5577785c19866acccec2..bac1147fe541cf064eb5447b4423a380d2cde74e 100644
+--- a/data/views/mail/Wide_View_Normal.galview
++++ b/data/views/mail/Wide_View_Normal.galview
+@@ -1,7 +1,8 @@
+ <?xml version="1.0"?>
+ <ETableState state-version="0.100000000000000">
+-  <column source="0"/>
+-  <column source="1"/>
+   <column source="16"/>
+-  <grouping/>
++  <column source="1"/>
++  <grouping>
++    <leaf column="6" ascending="false"/>
++  </grouping>
+ </ETableState>
+diff --git a/data/views/mail/Wide_View_Sent.galview b/data/views/mail/Wide_View_Sent.galview
+index 1f1e48855000b9876119368382757cb0cadeb2a9..0fb803e238bb6ad81e7e2bf70ceaf1ce022c76e2 100644
+--- a/data/views/mail/Wide_View_Sent.galview
++++ b/data/views/mail/Wide_View_Sent.galview
+@@ -1,7 +1,8 @@
+ <?xml version="1.0"?>
+ <ETableState state-version="0.100000000000000">
+-  <column source="0"/>
+-  <column source="1"/>
+   <column source="17"/>
+-  <grouping/>
++  <column source="1"/>
++  <grouping>
++    <leaf column="6" ascending="false"/>
++  </grouping>
+ </ETableState>
+diff --git a/src/e-util/e-tree.c b/src/e-util/e-tree.c
+index 6624db52f9c695bca68f6c42b26a96fe4fcb13b8..ca0f6eb6f80e03ef4c5a4205ef51ddc2d5eaf10f 100644
+--- a/src/e-util/e-tree.c
++++ b/src/e-util/e-tree.c
+@@ -2055,6 +2055,31 @@ e_tree_get_item (ETree *tree)
+ 	return E_TABLE_ITEM (tree->priv->item);
+ }
+ 
++/**
++ * e_tree_set_header_visible:
++ * @tree: an #ETree
++ * @visible: whether the column header row is shown
++ *
++ * Shows or hides the column header row. A list drawn as one composite cell
++ * per row (the vertical mail view) has nothing useful to label. Sorting
++ * stays available from the View menu.
++ **/
++void
++e_tree_set_header_visible (ETree *tree,
++                           gboolean visible)
++{
++	GtkWidget *header;
++
++	g_return_if_fail (E_IS_TREE (tree));
++
++	if (!tree->priv->header_canvas)
++		return;
++
++	header = GTK_WIDGET (tree->priv->header_canvas);
++	gtk_widget_set_no_show_all (header, !visible);
++	gtk_widget_set_visible (header, visible);
++}
++
+ GnomeCanvasItem *
+ e_tree_get_header_item (ETree *tree)
+ {
+@@ -3294,7 +3319,9 @@ tree_size_allocate (GtkWidget *widget,
+ 		GNOME_CANVAS (tree->priv->table_canvas),
+ 		NULL, NULL, &width, NULL);
+ 
+-	width -= 60.0;
++	/* The canvas can be narrower than the margin while the window is
++	 * being laid out; a negative width is out of range for EText. */
++	width = MAX (width - 60.0, 0.0);
+ 
+ 	g_object_set (
+ 		tree->priv->info_text, "width", width,
+diff --git a/src/e-util/e-tree.h b/src/e-util/e-tree.h
+index ce657e0d28c6173689be61a1c6d5ae9f543a3800..6617f0366059a643af61fa6810a2100e3b3ff29b 100644
+--- a/src/e-util/e-tree.h
++++ b/src/e-util/e-tree.h
+@@ -229,6 +229,8 @@ ETableItem *	e_tree_get_item			(ETree *tree);
+ 
+ GnomeCanvasItem *
+ 		e_tree_get_header_item		(ETree *tree);
++void		e_tree_set_header_visible	(ETree *tree,
++						 gboolean visible);
+ 
+ void		e_tree_set_info_message		(ETree *tree,
+ 						 const gchar *info_message);
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index 0df1f51afedecaa345a2e2fd2b06a63a006a25ef..a0f2b9dd8f0374bb3c3a080f1cde927951cc01ee 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -1373,6 +1373,12 @@ mail_paned_view_update_view_instance (EMailView *view)
+ 		gal_view_instance_get_current_view (view_instance),
+ 		view);
+ 
++	/* The vertical view draws one composite cell per row; a lone
++	 * "Messages" header above it only adds a line of chrome. */
++	e_tree_set_header_visible (
++		E_TREE (e_mail_reader_get_message_list (reader)),
++		!show_vertical_view);
++
+ 	view_id = gal_view_instance_get_current_view_id (view_instance);
+ 	e_shell_view_set_view_id (shell_view, view_id);
+ 	g_free (view_id);

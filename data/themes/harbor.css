@@ -1,0 +1,41 @@
+/* harbor — mist blue-grey panes, teal accent. */
+/* SPDX-License-Identifier: MIT */
+/* Palette only: @define-color lines. Rules live in base.css. Token list: docs/DESIGN.md. */
+
+/* Surfaces */
+@define-color dx_window_bg #eef3f5;
+@define-color dx_view_bg #fbfcfd;
+@define-color dx_sidebar_bg #e8eef1;
+@define-color dx_rail_bg #e2eaee;
+@define-color dx_raised_bg #ffffff;
+@define-color dx_hover_bg #dde7ec;
+@define-color dx_selected_bg #cfe6e4;
+
+/* Text */
+@define-color dx_text #15252b;
+@define-color dx_text_secondary #4a5f66;
+@define-color dx_selected_fg #15252b;
+@define-color dx_link #0c6b64;
+
+/* Lines */
+@define-color dx_border #c9d6dc;
+@define-color dx_separator #c9d6dc;
+
+/* Accent */
+@define-color dx_accent #0f7a72;
+@define-color dx_on_accent #ffffff;
+@define-color dx_focus_ring #0f7a72;
+@define-color dx_unread #0f7a72;
+
+/* Status */
+@define-color dx_danger #b42318;
+@define-color dx_on_danger #ffffff;
+@define-color dx_warning #8a5a00;
+@define-color dx_success #1a7a3c;
+@define-color dx_flag #9a4d12;
+
+/* Overlays */
+@define-color dx_tooltip_bg #15252b;
+@define-color dx_tooltip_fg #fbfcfd;
+@define-color dx_scrollbar #8aa0a8;
+@define-color dx_shadow rgba(21,37,43,0.14);

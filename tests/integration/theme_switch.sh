@@ -3,7 +3,7 @@
 #
 # Theme switch (PLAN §4, DESIGN B1/B5): both writers reach the running app.
 #   evolution-mail-ctl prefs set theme nightfall  -> Bridge.ActiveTheme == nightfall
-#   gsettings set … theme graphite                -> graphite
+#   gsettings set … theme signal                -> signal
 #   theme auto + omarchy-color-scheme prefer-dark -> nightfall, default -> daylight
 #   PropertiesChanged is emitted for ActiveTheme
 #
@@ -107,13 +107,13 @@ sleep 0.5
 s3_wait_for 5 theme_is nightfall || i_fail "ctl prefs set theme nightfall: ActiveTheme=$(s3_prop ActiveTheme)"
 i_ok "evolution-mail-ctl prefs set theme nightfall -> nightfall"
 
-gsettings set org.dxbh.EvolutionMail theme graphite
-s3_wait_for 5 theme_is graphite || i_fail "gsettings set theme graphite: ActiveTheme=$(s3_prop ActiveTheme)"
-i_ok "gsettings set theme graphite -> graphite"
+gsettings set org.dxbh.EvolutionMail theme signal
+s3_wait_for 5 theme_is signal || i_fail "gsettings set theme signal: ActiveTheme=$(s3_prop ActiveTheme)"
+i_ok "gsettings set theme signal -> signal"
 
-gsettings set org.dxbh.EvolutionMail theme sandstone
-s3_wait_for 5 theme_is sandstone || i_fail "sandstone: ActiveTheme=$(s3_prop ActiveTheme)"
-i_ok "sandstone"
+gsettings set org.dxbh.EvolutionMail theme ink-bone
+s3_wait_for 5 theme_is ink-bone || i_fail "ink-bone: ActiveTheme=$(s3_prop ActiveTheme)"
+i_ok "ink-bone"
 
 gsettings set org.dxbh.EvolutionMail theme auto
 gsettings set org.dxbh.EvolutionMail omarchy-color-scheme prefer-dark

@@ -1,0 +1,333 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:36:08 -0500
+Subject: [PATCH] mail: top bar actions, title and counts
+
+The mail view fills the top bar: archive, trash, a snooze menu | reply,
+reply all, move and a flag toggle (mail-dx-toggle-flag: flags the
+selection, or clears it when every selected message is already flagged),
+the folder title and "1,234 messages, 12 unread", and the search
+placeholder "Search mail, people, files". The separate reader toolbar is
+not built while the top bar is on.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (top toolbar as in the hybrid mockup)
+Patch-Name: mail-topbar-actions
+---
+ src/modules/mail/e-mail-shell-view-actions.c | 109 +++++++++++++++++++
+ src/modules/mail/e-mail-shell-view-private.c |  30 +++++
+ src/modules/mail/e-mail-shell-view-private.h |   2 +
+ src/modules/mail/e-mail-shell-view.c         |  91 ++++++++++++++--
+ 4 files changed, 221 insertions(+), 11 deletions(-)
+
+diff --git a/src/modules/mail/e-mail-shell-view-actions.c b/src/modules/mail/e-mail-shell-view-actions.c
+index 0b02a37417b7f1ade175720f5a317dff26430521..b2558fed8dbb19f039972138151d5842ff560741 100644
+--- a/src/modules/mail/e-mail-shell-view-actions.c
++++ b/src/modules/mail/e-mail-shell-view-actions.c
+@@ -1597,6 +1597,80 @@ action_mail_tools_subscriptions_cb (EUIAction *action,
+ 	gtk_widget_destroy (dialog);
+ }
+ 
++/* The top bar's star: flags the selected messages for follow-up, or
++ * clears the flag when all of them carry an open one already. */
++static void
++action_mail_dx_toggle_flag_cb (EUIAction *action,
++			       GVariant *parameter,
++			       gpointer user_data)
++{
++	EMailShellView *mail_shell_view = user_data;
++	EMailShellContent *mail_shell_content;
++	EMailReader *reader;
++	CamelFolder *folder;
++	GPtrArray *uids;
++	gboolean all_flagged = TRUE;
++	guint ii;
++
++	mail_shell_content = mail_shell_view->priv->mail_shell_content;
++	reader = E_MAIL_READER (e_mail_shell_content_get_mail_view (mail_shell_content));
++
++	folder = e_mail_reader_ref_folder (reader);
++	uids = e_mail_reader_get_selected_uids (reader);
++
++	if (!folder || !uids || !uids->len) {
++		g_clear_object (&folder);
++		g_clear_pointer (&uids, g_ptr_array_unref);
++		return;
++	}
++
++	for (ii = 0; ii < uids->len && all_flagged; ii++) {
++		CamelMessageInfo *info;
++
++		info = camel_folder_get_message_info (folder, g_ptr_array_index (uids, ii));
++		if (info) {
++			const gchar *followup, *completed;
++
++			followup = camel_message_info_get_user_tag (info, "follow-up");
++			completed = camel_message_info_get_user_tag (info, "completed-on");
++			all_flagged = followup && *followup && !(completed && *completed);
++
++			g_object_unref (info);
++		}
++	}
++
++	camel_folder_freeze (folder);
++
++	for (ii = 0; ii < uids->len; ii++) {
++		CamelMessageInfo *info;
++
++		info = camel_folder_get_message_info (folder, g_ptr_array_index (uids, ii));
++		if (!info)
++			continue;
++
++		if (all_flagged) {
++			camel_message_info_set_user_tag (info, "follow-up", NULL);
++			camel_message_info_set_user_tag (info, "due-by", NULL);
++			camel_message_info_set_user_tag (info, "completed-on", NULL);
++		} else {
++			const gchar *followup;
++
++			/* the same default flag name as the message list's column */
++			followup = camel_message_info_get_user_tag (info, "follow-up");
++			if (!followup || !*followup)
++				camel_message_info_set_user_tag (info, "follow-up", _("Follow-up"));
++			camel_message_info_set_user_tag (info, "completed-on", NULL);
++		}
++
++		g_object_unref (info);
++	}
++
++	camel_folder_thaw (folder);
++
++	g_ptr_array_unref (uids);
++	g_object_unref (folder);
++}
++
+ void
+ e_mail_shell_view_actions_init (EMailShellView *mail_shell_view)
+ {
+@@ -2142,6 +2216,30 @@ e_mail_shell_view_actions_init (EMailShellView *mail_shell_view)
+ 		  "</menu>"
+ 		"</eui>";
+ 
++	/* The top bar (EShellTopbar): a flag toggle and the snooze menu;
++	   mail_shell_view_fill_topbar() adds them with the reader actions. */
++	static const EUIActionEntry dx_topbar_entries[] = {
++
++		{ "mail-dx-toggle-flag",
++		  "non-starred-symbolic",
++		  N_("_Flag"),
++		  NULL,
++		  N_("Flag the selected messages for follow-up, or clear their flag"),
++		  action_mail_dx_toggle_flag_cb, NULL, NULL, NULL }
++	};
++
++	static const gchar *dx_topbar_eui =
++		"<eui>"
++		  "<menu id='dx-topbar-snooze-menu' is-popup='true'>"
++		    "<item action='mail-snooze-later-today'/>"
++		    "<item action='mail-snooze-tomorrow'/>"
++		    "<item action='mail-snooze-weekend'/>"
++		    "<item action='mail-snooze-next-week'/>"
++		    "<separator/>"
++		    "<item action='mail-snooze-pick'/>"
++		  "</menu>"
++		"</eui>";
++
+ 	EShellView *shell_view;
+ 	EShellWindow *shell_window;
+ 	EShellBackend *shell_backend;
+@@ -2176,6 +2274,17 @@ e_mail_shell_view_actions_init (EMailShellView *mail_shell_view)
+ 		mail_scope_entries, G_N_ELEMENTS (mail_scope_entries), mail_shell_view);
+ 	e_ui_manager_add_actions_with_eui_data (ui_manager, "mail", NULL,
+ 		dx_reader_entries, G_N_ELEMENTS (dx_reader_entries), mail_shell_view, dx_reader_eui);
++	e_ui_manager_add_actions_with_eui_data (ui_manager, "mail", NULL,
++		dx_topbar_entries, G_N_ELEMENTS (dx_topbar_entries), mail_shell_view, dx_topbar_eui);
++
++	/* The flag toggle applies to the selected messages, like a follow-up flag */
++	action = e_ui_manager_get_action (ui_manager, "mail-flag-for-followup");
++	if (action) {
++		e_binding_bind_property (
++			action, "sensitive",
++			e_ui_manager_get_action (ui_manager, "mail-dx-toggle-flag"), "sensitive",
++			G_BINDING_SYNC_CREATE);
++	}
+ 
+ 	action = e_ui_manager_get_action (ui_manager, "mail-folder-new");
+ 	if (action)
+diff --git a/src/modules/mail/e-mail-shell-view-private.c b/src/modules/mail/e-mail-shell-view-private.c
+index f244564d2d0fe6e1069b0a4546dedda19a9006d8..fb44d3589883dc79293b8fdbb63766c6bdf291d1 100644
+--- a/src/modules/mail/e-mail-shell-view-private.c
++++ b/src/modules/mail/e-mail-shell-view-private.c
+@@ -911,6 +911,11 @@ e_mail_shell_view_update_sidebar (EMailShellView *mail_shell_view)
+ 		e_shell_sidebar_set_secondary_text (shell_sidebar, NULL);
+ 		e_shell_view_set_title (shell_view, e_ui_action_get_label (action));
+ 
++		if (e_shell_view_get_topbar (shell_view)) {
++			e_shell_topbar_set_title (e_shell_view_get_topbar (shell_view), e_ui_action_get_label (action));
++			e_shell_topbar_set_subtitle (e_shell_view_get_topbar (shell_view), NULL);
++		}
++
+ 		return;
+ 	}
+ 
+@@ -1062,6 +1067,31 @@ e_mail_shell_view_update_sidebar (EMailShellView *mail_shell_view)
+ 	e_shell_view_set_title (shell_view, title);
+ 	g_free (title);
+ 
++	/* The top bar: "Inbox" over "1,234 messages, 12 unread" */
++	if (e_shell_view_get_topbar (shell_view)) {
++		EShellTopbar *topbar = e_shell_view_get_topbar (shell_view);
++		GString *subtitle;
++		gchar *count;
++
++		subtitle = g_string_sized_new (64);
++
++		count = g_strdup_printf ("%'u", num_visible);
++		g_string_append_printf (subtitle, ngettext ("%s message", "%s messages", num_visible), count);
++		g_free (count);
++
++		if (num_unread > 0) {
++			count = g_strdup_printf ("%'u", num_unread);
++			/* Translators: follows "N messages" in the top bar */
++			g_string_append_printf (subtitle, ngettext (", %s unread", ", %s unread", num_unread), count);
++			g_free (count);
++		}
++
++		e_shell_topbar_set_title (topbar, display_name);
++		e_shell_topbar_set_subtitle (topbar, subtitle->str);
++
++		g_string_free (subtitle, TRUE);
++	}
++
+ 	g_string_free (buffer, TRUE);
+ 	if (title_short)
+ 		g_string_free (title_short, TRUE);
+diff --git a/src/modules/mail/e-mail-shell-view-private.h b/src/modules/mail/e-mail-shell-view-private.h
+index 5681ca91b1543987416041f6043175c5fd6d6c7a..3aeccf7995c871d569bfc5e67673bf85e73c5623 100644
+--- a/src/modules/mail/e-mail-shell-view-private.h
++++ b/src/modules/mail/e-mail-shell-view-private.h
+@@ -8,6 +8,8 @@
+ 
+ #include "e-mail-shell-view.h"
+ 
++#include <shell/e-shell-topbar.h>
++
+ #include <glib/gi18n.h>
+ #include <camel/camel-search-private.h>  /* for camel_search_word */
+ 
+diff --git a/src/modules/mail/e-mail-shell-view.c b/src/modules/mail/e-mail-shell-view.c
+index 383dd83ff5c5fee3b1ed63a7450f5680c59db0e4..6e23967a2de11a11673a89afd34a95d315471718 100644
+--- a/src/modules/mail/e-mail-shell-view.c
++++ b/src/modules/mail/e-mail-shell-view.c
+@@ -557,6 +557,66 @@ mail_shell_view_customize_toolbar_activate_cb (GtkWidget *toolbar,
+ 	e_shell_view_run_ui_customize_dialog (E_SHELL_VIEW (self), id);
+ }
+ 
++/* The mail actions of the top bar, as in the mockups:
++ * archive, delete, snooze | reply, reply all, move, flag. */
++static void
++mail_shell_view_fill_topbar (EMailShellView *self,
++			     EShellTopbar *topbar)
++{
++	static const struct {
++		const gchar *action_name; /* NULL for a separator */
++		const gchar *icon_name;
++		const gchar *fallback_icon_name;
++		const gchar *tooltip;
++	} items[] = {
++		{ "mail-archive", "mail-archive-symbolic", "package-x-generic-symbolic", N_("Archive") },
++		{ "mail-delete", "user-trash-symbolic", NULL, N_("Delete") },
++		{ "dx-topbar-snooze-menu", "alarm-symbolic", "preferences-system-time-symbolic", N_("Snooze") },
++		{ NULL, NULL, NULL, NULL },
++		{ "mail-reply-sender", "mail-reply-sender-symbolic", NULL, N_("Reply") },
++		{ "mail-reply-all", "mail-reply-all-symbolic", NULL, N_("Reply to All") },
++		{ "mail-move", "folder-move-symbolic", "folder-symbolic", N_("Move to Folder") },
++		{ "mail-dx-toggle-flag", "non-starred-symbolic", "starred-symbolic", N_("Flag or unflag") }
++	};
++	EUIManager *ui_manager;
++	guint ii;
++
++	ui_manager = e_shell_view_get_ui_manager (E_SHELL_VIEW (self));
++
++	for (ii = 0; ii < G_N_ELEMENTS (items); ii++) {
++		EUIAction *action;
++
++		if (!items[ii].action_name) {
++			e_shell_topbar_add_separator (topbar);
++			continue;
++		}
++
++		if (g_str_has_suffix (items[ii].action_name, "-menu")) {
++			GObject *menu_model;
++
++			menu_model = e_ui_manager_create_item (ui_manager, items[ii].action_name);
++			if (G_IS_MENU_MODEL (menu_model)) {
++				e_shell_topbar_add_menu (topbar, G_MENU_MODEL (menu_model),
++					items[ii].icon_name, items[ii].fallback_icon_name, _(items[ii].tooltip),
++					e_ui_manager_get_action (ui_manager, "mail-snooze-later-today"));
++			} else {
++				g_warning ("%s: Cannot create menu '%s'", G_STRFUNC, items[ii].action_name);
++			}
++
++			g_clear_object (&menu_model);
++			continue;
++		}
++
++		action = e_ui_manager_get_action (ui_manager, items[ii].action_name);
++		if (action) {
++			e_shell_topbar_add_action (topbar, action, items[ii].icon_name,
++				items[ii].fallback_icon_name, _(items[ii].tooltip));
++		} else {
++			g_warning ("%s: Missing action '%s'", G_STRFUNC, items[ii].action_name);
++		}
++	}
++}
++
+ static void
+ mail_shell_view_constructed (GObject *object)
+ {
+@@ -567,6 +627,7 @@ mail_shell_view_constructed (GObject *object)
+ 	EUICustomizer *customizer;
+ 	EUIManager *ui_manager;
+ 	EActionComboBox *combo_box;
++	EShellTopbar *topbar;
+ 	GObject *ui_item;
+ 	GtkWidget *to_do_pane;
+ 
+@@ -644,17 +705,25 @@ mail_shell_view_constructed (GObject *object)
+ 
+ 	customizer = e_ui_manager_get_customizer (ui_manager);
+ 
+-	/* The reader toolbar replaces the stock "mail-preview-toolbar";
+-	   see e_mail_shell_view_actions_init() for its definition. */
+-	ui_item = e_ui_manager_create_item (ui_manager, "dx-reader-toolbar");
+-	e_util_setup_toolbar_icon_size (GTK_TOOLBAR (ui_item), GTK_ICON_SIZE_SMALL_TOOLBAR);
+-	gtk_toolbar_set_style (GTK_TOOLBAR (ui_item), GTK_TOOLBAR_BOTH_HORIZ);
+-	gtk_widget_set_name (GTK_WIDGET (ui_item), "dx-reader-toolbar");
+-	gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (ui_item)), "dx-reader-toolbar");
+-	e_mail_paned_view_take_preview_toolbar (E_MAIL_PANED_VIEW (e_mail_shell_content_get_mail_view (self->priv->mail_shell_content)), GTK_WIDGET (ui_item));
+-
+-	e_ui_customizer_util_attach_toolbar_context_menu (GTK_WIDGET (ui_item), "dx-reader-toolbar",
+-		mail_shell_view_customize_toolbar_activate_cb, self);
++	topbar = e_shell_view_get_topbar (shell_view);
++
++	if (topbar) {
++		/* The top bar carries the reader actions; no reader toolbar */
++		mail_shell_view_fill_topbar (self, topbar);
++		e_shell_searchbar_set_compact (searchbar, TRUE, _("Search mail, people, files"));
++	} else {
++		/* The reader toolbar replaces the stock "mail-preview-toolbar";
++		   see e_mail_shell_view_actions_init() for its definition. */
++		ui_item = e_ui_manager_create_item (ui_manager, "dx-reader-toolbar");
++		e_util_setup_toolbar_icon_size (GTK_TOOLBAR (ui_item), GTK_ICON_SIZE_SMALL_TOOLBAR);
++		gtk_toolbar_set_style (GTK_TOOLBAR (ui_item), GTK_TOOLBAR_BOTH_HORIZ);
++		gtk_widget_set_name (GTK_WIDGET (ui_item), "dx-reader-toolbar");
++		gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (ui_item)), "dx-reader-toolbar");
++		e_mail_paned_view_take_preview_toolbar (E_MAIL_PANED_VIEW (e_mail_shell_content_get_mail_view (self->priv->mail_shell_content)), GTK_WIDGET (ui_item));
++
++		e_ui_customizer_util_attach_toolbar_context_menu (GTK_WIDGET (ui_item), "dx-reader-toolbar",
++			mail_shell_view_customize_toolbar_activate_cb, self);
++	}
+ 
+ 	e_ui_customizer_register (customizer, "dx-reader-toolbar", _("Preview Toolbar"));
+ 	e_ui_customizer_register (customizer, "mail-preview-popup", _("Preview Context Menu"));

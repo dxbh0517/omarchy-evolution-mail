@@ -1,0 +1,332 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:31:48 -0500
+Subject: [PATCH] mail: account rows with avatars that fold their folder trees
+
+In the sectioned sidebar, account rows show a round initial in the message
+list's avatar palette and read at normal weight; a click folds or unfolds
+the account's folders, which line up under the name without expander
+arrows (double-click or the keyboard for subfolders). Accounts start
+folded unless the user saved a state.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (sidebar as in the hybrid mockup)
+Patch-Name: mail-sidebar-account-avatars
+---
+ src/mail/e-mail-sidebar.c |   4 +-
+ src/mail/em-folder-tree.c | 237 ++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 229 insertions(+), 12 deletions(-)
+
+diff --git a/src/mail/e-mail-sidebar.c b/src/mail/e-mail-sidebar.c
+index 180eb31d10b57bad1a55d932b838ad8a48487df7..5ab2674a9e71e1e2ea1db469fc99b5072f14597f 100644
+--- a/src/mail/e-mail-sidebar.c
++++ b/src/mail/e-mail-sidebar.c
+@@ -104,7 +104,9 @@ mail_sidebar_model_loaded_row_cb (GtkTreeModel *model,
+ 
+ 		uid = camel_service_get_uid (CAMEL_SERVICE (store));
+ 		group_name = g_strdup_printf ("Store %s", uid);
+-		expanded = TRUE;
++		/* Sectioned (hybrid) sidebar: accounts start folded, as in
++		 * the mockup; a state the user saved still wins below. */
++		expanded = !em_folder_tree_get_sectioned (EM_FOLDER_TREE (sidebar));
+ 	} else {
+ 		gchar *uri;
+ 
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index 91639d63dece793ef5ac9d912684279d9ab125e8..bb5e94a9fd86e15d84e1489af42ee52b6f5553a2 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -841,23 +841,21 @@ folder_tree_render_display_name (GtkTreeViewColumn *column,
+ 	bold = !editable && bold;
+ 	weight = bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL;
+ 
+-	/* Sectioned: accounts are quiet section titles and folders stay
+-	 * regular weight; the unread count sits in its own column. */
++	/* Sectioned: accounts read like the other rows, after their avatar,
++	 * and folders stay regular weight; the unread count sits in its own
++	 * column. */
+ 	if (self->priv->sectioned)
+-		weight = is_store ? PANGO_WEIGHT_SEMIBOLD : (unread > 0 && !editable ? PANGO_WEIGHT_MEDIUM : PANGO_WEIGHT_NORMAL);
++		weight = !is_store && unread > 0 && !editable ? PANGO_WEIGHT_MEDIUM : PANGO_WEIGHT_NORMAL;
+ 
+-	g_object_set (renderer,
+-		"weight", weight,
+-		"scale", self->priv->sectioned && is_store ? PANGO_SCALE_SMALL : 1.0,
+-		NULL);
++	g_object_set (renderer, "weight", weight, NULL);
+ 
+-	/* Section titles take their colour from ".dx-sidebar-section";
++	/* Account rows take their colour from ".dx-sidebar-account";
+ 	 * selected rows keep the selection colour. */
+ 	if (self->priv->sectioned && is_store &&
+ 	    !gtk_tree_selection_iter_is_selected (gtk_tree_view_get_selection (GTK_TREE_VIEW (self)), iter)) {
+ 		GdkRGBA rgba;
+ 
+-		e_utils_get_style_class_color (GTK_WIDGET (self), "dx-sidebar-section", GTK_STATE_FLAG_NORMAL, &rgba);
++		e_utils_get_style_class_color (GTK_WIDGET (self), "dx-sidebar-account", GTK_STATE_FLAG_NORMAL, &rgba);
+ 		g_object_set (renderer, "foreground-rgba", &rgba, NULL);
+ 	}
+ 
+@@ -1003,6 +1001,169 @@ em_folder_tree_count_renderer_init (EMFolderTreeCountRenderer *renderer)
+ 		NULL);
+ }
+ 
++/* Sectioned, an account row starts with the account's initial in a circle,
++ * drawn like the message list's sender avatars (e-cell-avatar.c) and in the
++ * same palette. The circle's font comes from ".dx-sidebar-account-avatar". */
++#define FOLDER_TREE_AVATAR_SIZE 20
++
++typedef GtkCellRendererText EMFolderTreeAvatarRenderer;
++typedef GtkCellRendererTextClass EMFolderTreeAvatarRendererClass;
++
++GType em_folder_tree_avatar_renderer_get_type (void);
++
++G_DEFINE_TYPE (EMFolderTreeAvatarRenderer, em_folder_tree_avatar_renderer, GTK_TYPE_CELL_RENDERER_TEXT)
++
++static void
++folder_tree_avatar_renderer_get_preferred_width (GtkCellRenderer *cell,
++						 GtkWidget *widget,
++						 gint *minimum_size,
++						 gint *natural_size)
++{
++	gint xpad = 0;
++
++	gtk_cell_renderer_get_padding (cell, &xpad, NULL);
++
++	if (minimum_size)
++		*minimum_size = FOLDER_TREE_AVATAR_SIZE + 2 * xpad;
++	if (natural_size)
++		*natural_size = FOLDER_TREE_AVATAR_SIZE + 2 * xpad;
++}
++
++static void
++folder_tree_avatar_renderer_get_preferred_height (GtkCellRenderer *cell,
++						  GtkWidget *widget,
++						  gint *minimum_size,
++						  gint *natural_size)
++{
++	gint ypad = 0;
++
++	gtk_cell_renderer_get_padding (cell, NULL, &ypad);
++
++	if (minimum_size)
++		*minimum_size = FOLDER_TREE_AVATAR_SIZE + 2 * ypad;
++	if (natural_size)
++		*natural_size = FOLDER_TREE_AVATAR_SIZE + 2 * ypad;
++}
++
++static void
++folder_tree_avatar_renderer_get_preferred_height_for_width (GtkCellRenderer *cell,
++							    GtkWidget *widget,
++							    gint width,
++							    gint *minimum_size,
++							    gint *natural_size)
++{
++	folder_tree_avatar_renderer_get_preferred_height (cell, widget, minimum_size, natural_size);
++}
++
++static void
++folder_tree_avatar_renderer_render (GtkCellRenderer *cell,
++				    cairo_t *cr,
++				    GtkWidget *widget,
++				    const GdkRectangle *background_area,
++				    const GdkRectangle *cell_area,
++				    GtkCellRendererState flags)
++{
++	GtkStyleContext *style_context;
++	PangoFontDescription *font = NULL;
++	PangoLayout *layout;
++	PangoRectangle ink;
++	GdkRGBA fill;
++	gchar letter[7] = { 0 };
++	gchar *name = NULL;
++	gdouble cx, cy;
++	gint diameter;
++
++	diameter = MIN (FOLDER_TREE_AVATAR_SIZE, MIN (cell_area->width, cell_area->height));
++	if (diameter < 4)
++		return;
++
++	g_object_get (cell, "text", &name, NULL);
++
++	if (!gdk_rgba_parse (&fill, e_cell_avatar_color (e_cell_avatar_color_index (name ? name : ""))))
++		gdk_rgba_parse (&fill, "#56606e");
++	g_unichar_to_utf8 (e_cell_avatar_initial (name ? name : ""), letter);
++
++	cx = cell_area->x + cell_area->width / 2.0;
++	cy = cell_area->y + cell_area->height / 2.0;
++
++	cairo_save (cr);
++
++	cairo_arc (cr, cx, cy, diameter / 2.0, 0, 2 * G_PI);
++	gdk_cairo_set_source_rgba (cr, &fill);
++	cairo_fill (cr);
++
++	style_context = gtk_widget_get_style_context (widget);
++	gtk_style_context_save (style_context);
++	gtk_style_context_add_class (style_context, "dx-sidebar-account-avatar");
++	gtk_style_context_get (style_context, GTK_STATE_FLAG_NORMAL, "font", &font, NULL);
++	gtk_style_context_restore (style_context);
++
++	if (!font)
++		font = pango_font_description_new ();
++	pango_font_description_set_weight (font, PANGO_WEIGHT_SEMIBOLD);
++	pango_font_description_set_absolute_size (font, diameter * 0.42 * PANGO_SCALE);
++
++	layout = gtk_widget_create_pango_layout (widget, letter);
++	pango_layout_set_font_description (layout, font);
++	pango_layout_get_pixel_extents (layout, &ink, NULL);
++
++	cairo_set_source_rgb (cr, 1.0, 1.0, 1.0);
++	cairo_move_to (cr, cx - ink.x - ink.width / 2.0, cy - ink.y - ink.height / 2.0);
++	pango_cairo_show_layout (cr, layout);
++
++	cairo_restore (cr);
++
++	pango_font_description_free (font);
++	g_object_unref (layout);
++	g_free (name);
++}
++
++static void
++em_folder_tree_avatar_renderer_class_init (EMFolderTreeAvatarRendererClass *class)
++{
++	GtkCellRendererClass *renderer_class;
++
++	renderer_class = GTK_CELL_RENDERER_CLASS (class);
++	renderer_class->get_preferred_width = folder_tree_avatar_renderer_get_preferred_width;
++	renderer_class->get_preferred_height = folder_tree_avatar_renderer_get_preferred_height;
++	renderer_class->get_preferred_height_for_width = folder_tree_avatar_renderer_get_preferred_height_for_width;
++	renderer_class->render = folder_tree_avatar_renderer_render;
++}
++
++static void
++em_folder_tree_avatar_renderer_init (EMFolderTreeAvatarRenderer *renderer)
++{
++	g_object_set (renderer, "xpad", 2, "ypad", 0, NULL);
++}
++
++static void
++folder_tree_render_avatar (GtkTreeViewColumn *column,
++			   GtkCellRenderer *renderer,
++			   GtkTreeModel *model,
++			   GtkTreeIter *iter,
++			   gpointer user_data)
++{
++	EMFolderTree *self = user_data;
++	CamelService *service = NULL;
++	gboolean is_store = FALSE;
++
++	if (self->priv->sectioned)
++		gtk_tree_model_get (
++			model, iter,
++			COL_BOOL_IS_STORE, &is_store,
++			COL_OBJECT_CAMEL_STORE, &service,
++			-1);
++
++	is_store = is_store && CAMEL_IS_SERVICE (service);
++
++	g_object_set (renderer,
++		"text", is_store ? camel_service_get_display_name (service) : NULL,
++		"visible", is_store,
++		NULL);
++
++	g_clear_object (&service);
++}
++
+ static void
+ folder_tree_render_unread_count (GtkTreeViewColumn *column,
+ 				 GtkCellRenderer *renderer,
+@@ -1682,6 +1843,13 @@ folder_tree_constructed (GObject *object)
+ 		column, GTK_TREE_VIEW_COLUMN_AUTOSIZE);
+ 	gtk_tree_view_append_column (tree_view, column);
+ 
++	/* Account avatar, used when sectioned; the folder icon's place. */
++	renderer = g_object_new (em_folder_tree_avatar_renderer_get_type (), NULL);
++	gtk_tree_view_column_pack_start (column, renderer, FALSE);
++	gtk_tree_view_column_set_cell_data_func (
++		column, renderer,
++		folder_tree_render_avatar, object, NULL);
++
+ 	renderer = gtk_cell_renderer_pixbuf_new ();
+ 	gtk_tree_view_column_pack_start (column, renderer, FALSE);
+ 	gtk_tree_view_column_add_attribute (
+@@ -1772,6 +1940,42 @@ folder_tree_constructed (GObject *object)
+ 	gtk_style_context_add_class (style_context, "EMFolderTree");
+ }
+ 
++/* Sectioned, the tree shows no expander arrows: a click on an account row
++ * expands or collapses its folders without selecting the account, and a
++ * double click does the same for a folder with subfolders. Returns whether
++ * the click was an account row's, which then needs no further handling. */
++static gboolean
++folder_tree_sectioned_toggle_row (EMFolderTree *self,
++				  GdkEventButton *event,
++				  gdouble x,
++				  gdouble y)
++{
++	GtkTreeView *tree_view = GTK_TREE_VIEW (self);
++	GtkTreeModel *model = gtk_tree_view_get_model (tree_view);
++	GtkTreePath *path = NULL;
++	GtkTreeIter iter;
++	gboolean is_store, toggle;
++
++	if ((event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_MOD1_MASK)) != 0 ||
++	    !gtk_tree_view_get_path_at_pos (tree_view, x, y, &path, NULL, NULL, NULL))
++		return FALSE;
++
++	is_store = gtk_tree_path_get_depth (path) == 1;
++	toggle = is_store ? event->type == GDK_BUTTON_PRESS : event->type == GDK_2BUTTON_PRESS;
++
++	if (toggle && gtk_tree_model_get_iter (model, &iter, path) &&
++	    gtk_tree_model_iter_has_child (model, &iter)) {
++		if (gtk_tree_view_row_expanded (tree_view, path))
++			gtk_tree_view_collapse_row (tree_view, path);
++		else
++			gtk_tree_view_expand_row (tree_view, path, FALSE);
++	}
++
++	gtk_tree_path_free (path);
++
++	return is_store;
++}
++
+ static gboolean
+ folder_tree_button_press_event (GtkWidget *widget,
+                                 GdkEventButton *event)
+@@ -1795,6 +1999,10 @@ folder_tree_button_press_event (GtkWidget *widget,
+ 
+ 	self->priv->cursor_set = TRUE;
+ 
++	if (self->priv->sectioned && button == GDK_BUTTON_PRIMARY &&
++	    folder_tree_sectioned_toggle_row (self, event, x, y))
++		return TRUE;
++
+ 	if (button != GDK_BUTTON_SECONDARY)
+ 		goto chainup;
+ 
+@@ -4447,8 +4655,9 @@ em_folder_tree_select_store_when_added (EMFolderTree *folder_tree,
+  * em_folder_tree_get_sectioned:
+  * @folder_tree: an #EMFolderTree
+  *
+- * Returns: whether account rows render as section titles, with unread
+- *    counts right-aligned in their own column
++ * Returns: whether account rows render with an avatar and expand on click,
++ *    without expander arrows, with unread counts right-aligned in their own
++ *    column
+  *
+  * Since: 3.62
+  **/
+@@ -4471,6 +4680,12 @@ em_folder_tree_set_sectioned (EMFolderTree *folder_tree,
+ 
+ 	folder_tree->priv->sectioned = sectioned;
+ 
++	/* Sectioned, rows expand on click (folder_tree_sectioned_toggle_row)
++	 * and an account's folders line up with its name after the avatar. */
++	gtk_tree_view_set_show_expanders (GTK_TREE_VIEW (folder_tree), !sectioned);
++	gtk_tree_view_set_level_indentation (GTK_TREE_VIEW (folder_tree),
++		sectioned ? FOLDER_TREE_AVATAR_SIZE + 6 : 0);
++
+ 	g_object_notify_by_pspec (G_OBJECT (folder_tree), properties[PROP_SECTIONED]);
+ 
+ 	gtk_tree_view_columns_autosize (GTK_TREE_VIEW (folder_tree));

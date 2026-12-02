@@ -128,9 +128,9 @@ TestCase {
   function test_set_pref_quotes_gvariant_and_rejects_unknown_keys() {
     var s = make()
     installed(s, "idle.json")
-    verify(s.setPref("theme", "graphite"))
-    compare(lastLaunch(), ["/plugin/bin/evolution-mail-ctl", "prefs", "set", "theme", "'graphite'"])
-    compare(s.prefs.theme, "graphite", "instant feedback before the monitor confirms")
+    verify(s.setPref("theme", "signal"))
+    compare(lastLaunch(), ["/plugin/bin/evolution-mail-ctl", "prefs", "set", "theme", "'signal'"])
+    compare(s.prefs.theme, "signal", "instant feedback before the monitor confirms")
     s.setPref("notify-sound", false)
     compare(lastLaunch()[4], "false")
     verify(!s.setPref("not-a-key", "x"))
@@ -161,8 +161,8 @@ TestCase {
     installed(s, "idle.json")
     s.applyPrefsText(fixture("prefs-list.txt"))
     compare(s.activeTheme, "nightfall", "auto + prefer-dark")
-    s.applyMonitorLine("theme: 'sandstone'")
-    compare(s.activeTheme, "sandstone")
+    s.applyMonitorLine("theme: 'ink-bone'")
+    compare(s.activeTheme, "ink-bone")
   }
 
   function test_ipc_target_answers() {

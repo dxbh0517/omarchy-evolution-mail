@@ -1,0 +1,428 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 02:13:07 -0500
+Subject: [PATCH] e-util: ECellAvatar, a sender initial in a circle
+
+Draws the first letter of a sender's name on one of eight muted fills
+picked by a hash of the name, so a sender keeps one colour. White text
+has 5.6:1 contrast or more on every fill.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (sender avatars in the message list)
+Patch-Name: e-util-cell-avatar
+---
+ src/e-util/CMakeLists.txt  |   2 +
+ src/e-util/e-cell-avatar.c | 316 +++++++++++++++++++++++++++++++++++++
+ src/e-util/e-cell-avatar.h |  47 ++++++
+ src/e-util/e-util.h        |   1 +
+ 4 files changed, 366 insertions(+)
+ create mode 100644 src/e-util/e-cell-avatar.c
+ create mode 100644 src/e-util/e-cell-avatar.h
+
+diff --git a/src/e-util/CMakeLists.txt b/src/e-util/CMakeLists.txt
+index 75b03f1876443330c5233692829ece53cfebab1b..63022a37e5fb5711a26f7ccb4913081a504b173d 100644
+--- a/src/e-util/CMakeLists.txt
++++ b/src/e-util/CMakeLists.txt
+@@ -84,6 +84,7 @@ set(SOURCES
+ 	e-cell-hbox.c
+ 	e-cell-number.c
+ 	e-cell-percent.c
++	e-cell-avatar.c
+ 	e-cell-pixbuf.c
+ 	e-cell-popup.c
+ 	e-cell-size.c
+@@ -368,6 +369,7 @@ set(HEADERS
+ 	e-cell-hbox.h
+ 	e-cell-number.h
+ 	e-cell-percent.h
++	e-cell-avatar.h
+ 	e-cell-pixbuf.h
+ 	e-cell-popup.h
+ 	e-cell-size.h
+diff --git a/src/e-util/e-cell-avatar.c b/src/e-util/e-cell-avatar.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee5fa0b30f3326bf8200bde03fb7502de62fa419
+--- /dev/null
++++ b/src/e-util/e-cell-avatar.c
+@@ -0,0 +1,316 @@
++/*
++ * SPDX-FileCopyrightText: (C) 2026 dxbh evolution-mail
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * ECellAvatar: draws a round initial for a sender, like the avatars in
++ * phone mail apps. The model column holds the sender as text ("Name" or
++ * "Name <address>"); the letter is the first letter of the name, the fill
++ * one of a few muted colours picked by a hash of the name, so the same
++ * sender keeps the same colour. White text on every fill meets WCAG AA.
++ */
++
++#include "evolution-config.h"
++
++#include <string.h>
++#include <gtk/gtk.h>
++#include <libgnomecanvas/libgnomecanvas.h>
++
++#include "e-cell-avatar.h"
++#include "e-table-item.h"
++
++struct _ECellAvatar {
++	ECell parent;
++	gint diameter;
++};
++
++typedef struct {
++	ECellView cell_view;
++	GnomeCanvas *canvas;
++} ECellAvatarView;
++
++G_DEFINE_TYPE (ECellAvatar, e_cell_avatar, E_TYPE_CELL)
++
++/* Each fill has at least 4.5:1 contrast with white (checked in tests). */
++static const gchar *avatar_colors[] = {
++	"#3366a3", /* blue */
++	"#6f4a9e", /* violet */
++	"#9c3d68", /* raspberry */
++	"#a3482d", /* rust */
++	"#2e7356", /* green */
++	"#1d6b7c", /* teal */
++	"#56606e", /* slate */
++	"#86582a"  /* bronze */
++};
++
++guint
++e_cell_avatar_n_colors (void)
++{
++	return G_N_ELEMENTS (avatar_colors);
++}
++
++const gchar *
++e_cell_avatar_color (guint index)
++{
++	return avatar_colors[index % G_N_ELEMENTS (avatar_colors)];
++}
++
++/* The circle and white initial, centred on (cx, cy); shared by the cell
++ * and the widget so both look the same. */
++static void
++avatar_paint (cairo_t *cr,
++	      GtkWidget *widget,
++	      const gchar *name,
++	      gdouble cx,
++	      gdouble cy,
++	      gint diameter)
++{
++	gchar letter[7] = { 0 };
++	GdkRGBA fill;
++	PangoLayout *layout;
++	PangoFontDescription *font = NULL;
++	PangoRectangle ink;
++
++	gdk_rgba_parse (&fill, avatar_colors[e_cell_avatar_color_index (name)]);
++	g_unichar_to_utf8 (e_cell_avatar_initial (name), letter);
++
++	cairo_save (cr);
++
++	cairo_arc (cr, cx, cy, diameter / 2.0, 0, 2 * G_PI);
++	gdk_cairo_set_source_rgba (cr, &fill);
++	cairo_fill (cr);
++
++	layout = pango_cairo_create_layout (cr);
++	gtk_style_context_get (gtk_widget_get_style_context (widget),
++		GTK_STATE_FLAG_NORMAL, "font", &font, NULL);
++	if (!font)
++		font = pango_font_description_new ();
++	pango_font_description_set_weight (font, PANGO_WEIGHT_SEMIBOLD);
++	pango_font_description_set_absolute_size (font, diameter * 0.46 * PANGO_SCALE);
++	pango_layout_set_font_description (layout, font);
++	pango_layout_set_text (layout, letter, -1);
++	pango_layout_get_pixel_extents (layout, &ink, NULL);
++
++	cairo_set_source_rgb (cr, 1.0, 1.0, 1.0);
++	cairo_move_to (cr, cx - ink.x - ink.width / 2.0, cy - ink.y - ink.height / 2.0);
++	pango_cairo_show_layout (cr, layout);
++
++	pango_font_description_free (font);
++	g_object_unref (layout);
++	cairo_restore (cr);
++}
++
++static gboolean
++e_avatar_widget_draw (GtkWidget *widget,
++		      cairo_t *cr,
++		      gpointer user_data)
++{
++	const gchar *name = g_object_get_data (G_OBJECT (widget), "e-avatar-name");
++	gint diameter = GPOINTER_TO_INT (g_object_get_data (G_OBJECT (widget), "e-avatar-diameter"));
++	gint w = gtk_widget_get_allocated_width (widget);
++	gint h = gtk_widget_get_allocated_height (widget);
++	gint d = MIN (diameter, MIN (w, h));
++
++	if (d >= 4)
++		avatar_paint (cr, widget, name ? name : "", w / 2.0, h / 2.0, d);
++
++	return FALSE;
++}
++
++GtkWidget *
++e_avatar_widget_new (gint diameter)
++{
++	GtkWidget *widget;
++
++	widget = gtk_drawing_area_new ();
++	g_object_set_data (G_OBJECT (widget), "e-avatar-diameter",
++		GINT_TO_POINTER (MAX (diameter, 12)));
++	gtk_widget_set_size_request (widget, diameter, diameter);
++
++	g_signal_connect (widget, "draw",
++		G_CALLBACK (e_avatar_widget_draw), NULL);
++
++	return widget;
++}
++
++void
++e_avatar_widget_set_name (GtkWidget *widget,
++			  const gchar *name)
++{
++	g_object_set_data_full (G_OBJECT (widget), "e-avatar-name",
++		g_strdup (name ? name : ""), g_free);
++	gtk_widget_queue_draw (widget);
++}
++
++/* The display-name part: text before " <", without surrounding quotes. */
++static gchar *
++avatar_name_part (const gchar *name)
++{
++	const gchar *lt;
++	gchar *res;
++
++	if (!name)
++		return g_strdup ("");
++
++	lt = strchr (name, '<');
++	if (lt && lt != name)
++		res = g_strndup (name, lt - name);
++	else if (lt) {
++		/* Only "<address>": use the address. */
++		const gchar *gt = strchr (lt, '>');
++		res = gt ? g_strndup (lt + 1, gt - lt - 1) : g_strdup (lt + 1);
++	} else
++		res = g_strdup (name);
++
++	g_strstrip (res);
++	return res;
++}
++
++gunichar
++e_cell_avatar_initial (const gchar *name)
++{
++	gchar *part = avatar_name_part (name);
++	const gchar *p;
++	gunichar res = '?';
++
++	for (p = part; p && *p; p = g_utf8_next_char (p)) {
++		gunichar c = g_utf8_get_char (p);
++
++		if (g_unichar_isalnum (c)) {
++			res = g_unichar_toupper (c);
++			break;
++		}
++	}
++
++	g_free (part);
++	return res;
++}
++
++guint
++e_cell_avatar_color_index (const gchar *name)
++{
++	gchar *part = avatar_name_part (name);
++	gchar *folded = g_utf8_casefold (part, -1);
++	guint res = g_str_hash (folded) % G_N_ELEMENTS (avatar_colors);
++
++	g_free (folded);
++	g_free (part);
++	return res;
++}
++
++static ECellView *
++avatar_new_view (ECell *ecell,
++		 ETableModel *table_model,
++		 gpointer e_table_item_view)
++{
++	ECellAvatarView *view = g_new0 (ECellAvatarView, 1);
++	ETableItem *eti = E_TABLE_ITEM (e_table_item_view);
++
++	view->cell_view.ecell = ecell;
++	view->cell_view.e_table_model = table_model;
++	view->cell_view.e_table_item_view = e_table_item_view;
++	view->canvas = GNOME_CANVAS_ITEM (eti)->canvas;
++
++	return (ECellView *) view;
++}
++
++static void
++avatar_kill_view (ECellView *ecell_view)
++{
++	if (ecell_view->kill_view_cb)
++		ecell_view->kill_view_cb (ecell_view, ecell_view->kill_view_cb_data);
++
++	if (ecell_view->kill_view_cb_data)
++		g_list_free (ecell_view->kill_view_cb_data);
++
++	g_free (ecell_view);
++}
++
++static void
++avatar_draw (ECellView *ecell_view,
++	     cairo_t *cr,
++	     gint model_col,
++	     gint view_col,
++	     gint row,
++	     ECellFlags flags,
++	     gint x1,
++	     gint y1,
++	     gint x2,
++	     gint y2)
++{
++	ECellAvatarView *view = (ECellAvatarView *) ecell_view;
++	gint diameter = E_CELL_AVATAR (ecell_view->ecell)->diameter;
++	gpointer value;
++
++	if (x2 - x1 < 4 || y2 - y1 < 4)
++		return;
++
++	value = e_table_model_value_at (ecell_view->e_table_model, model_col, row);
++	avatar_paint (cr, GTK_WIDGET (view->canvas), value,
++		x1 + (x2 - x1) / 2.0, y1 + (y2 - y1) / 2.0,
++		MIN (diameter, MIN (x2 - x1, y2 - y1) - 4));
++	e_table_model_free_value (ecell_view->e_table_model, model_col, value);
++}
++
++static gint
++avatar_event (ECellView *ecell_view,
++	      GdkEvent *event,
++	      gint model_col,
++	      gint view_col,
++	      gint row,
++	      ECellFlags flags,
++	      ECellActions *actions)
++{
++	return FALSE;
++}
++
++static gint
++avatar_height (ECellView *ecell_view,
++	       gint model_col,
++	       gint view_col,
++	       gint row)
++{
++	return E_CELL_AVATAR (ecell_view->ecell)->diameter + 4;
++}
++
++static gint
++avatar_max_width (ECellView *ecell_view,
++		  gint model_col,
++		  gint view_col)
++{
++	return E_CELL_AVATAR (ecell_view->ecell)->diameter + 8;
++}
++
++static void
++e_cell_avatar_class_init (ECellAvatarClass *klass)
++{
++	ECellClass *ecc = E_CELL_CLASS (klass);
++
++	ecc->new_view = avatar_new_view;
++	ecc->kill_view = avatar_kill_view;
++	ecc->draw = avatar_draw;
++	ecc->event = avatar_event;
++	ecc->height = avatar_height;
++	ecc->max_width = avatar_max_width;
++}
++
++static void
++e_cell_avatar_init (ECellAvatar *self)
++{
++	self->diameter = 32;
++}
++
++/**
++ * e_cell_avatar_new:
++ * @diameter: circle size in pixels
++ *
++ * Returns: (transfer full): a cell that draws a sender's initial in a circle
++ **/
++ECell *
++e_cell_avatar_new (gint diameter)
++{
++	ECellAvatar *self = g_object_new (E_TYPE_CELL_AVATAR, NULL);
++
++	self->diameter = MAX (diameter, 12);
++
++	return E_CELL (self);
++}
+diff --git a/src/e-util/e-cell-avatar.h b/src/e-util/e-cell-avatar.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d190fd37a6533397d1ecc464886564f86e073be8
+--- /dev/null
++++ b/src/e-util/e-cell-avatar.h
+@@ -0,0 +1,47 @@
++/*
++ * SPDX-FileCopyrightText: (C) 2026 dxbh evolution-mail
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#if !defined (__E_UTIL_H_INSIDE__) && !defined (LIBEUTIL_COMPILATION)
++#error "Only <e-util/e-util.h> should be included directly."
++#endif
++
++#ifndef E_CELL_AVATAR_H
++#define E_CELL_AVATAR_H
++
++#include <e-util/e-cell.h>
++
++G_BEGIN_DECLS
++
++#define E_TYPE_CELL_AVATAR (e_cell_avatar_get_type ())
++#define E_CELL_AVATAR(obj) (G_TYPE_CHECK_INSTANCE_CAST ((obj), E_TYPE_CELL_AVATAR, ECellAvatar))
++#define E_IS_CELL_AVATAR(obj) (G_TYPE_CHECK_INSTANCE_TYPE ((obj), E_TYPE_CELL_AVATAR))
++
++typedef struct _ECellAvatar ECellAvatar;
++typedef struct _ECellAvatarClass ECellAvatarClass;
++
++struct _ECellAvatarClass {
++	ECellClass parent_class;
++};
++
++GType		e_cell_avatar_get_type		(void) G_GNUC_CONST;
++
++ECell *		e_cell_avatar_new		(gint diameter);
++
++/* Exposed for tests: the letter and palette slot drawn for a name. */
++gunichar	e_cell_avatar_initial		(const gchar *name);
++guint		e_cell_avatar_color_index	(const gchar *name);
++guint		e_cell_avatar_n_colors		(void);
++
++/* Palette colour for a slot, as a CSS colour string. */
++const gchar *	e_cell_avatar_color		(guint index);
++
++/* A standalone GtkDrawingArea avatar, drawn exactly like ECellAvatar. */
++GtkWidget *	e_avatar_widget_new		(gint diameter);
++void		e_avatar_widget_set_name		(GtkWidget *widget,
++						 const gchar *name);
++
++G_END_DECLS
++
++#endif /* E_CELL_AVATAR_H */
+diff --git a/src/e-util/e-util.h b/src/e-util/e-util.h
+index 3fa5137cb832b8dc81a1fac166a27180a4aec484..a53cccd57ac44c54e5a47b9d720afa7faa2d0577 100644
+--- a/src/e-util/e-util.h
++++ b/src/e-util/e-util.h
+@@ -54,6 +54,7 @@
+ #include <e-util/e-cell-hbox.h>
+ #include <e-util/e-cell-number.h>
+ #include <e-util/e-cell-percent.h>
++#include <e-util/e-cell-avatar.h>
+ #include <e-util/e-cell-pixbuf.h>
+ #include <e-util/e-cell-popup.h>
+ #include <e-util/e-cell-size.h>

@@ -46,13 +46,15 @@ dx_apply_series() {
 dx_src_tree() { printf '%s/%s-%s' "$DX_SRC_DIR" "$1" "$(dx_lock_version)"; }
 
 # Unpack each component fresh and apply its series. Skips a tree already
-# patched for the same lockhash.
+# patched for the same lock and series (dx_src_hash). Unchanged files keep
+# the tarball's mtimes, so an incremental build recompiles only what the
+# changed patches touch.
 dx_patch_all() {
   local c dir hash
-  hash="$(dx_lockhash)"
   mkdir -p "$DX_SRC_DIR"
   while IFS= read -r c; do
     dir="$(dx_src_tree "$c")"
+    hash="$(dx_src_hash "$c")"
     if [[ -f "$dir/.dxbh-patched" && "$(<"$dir/.dxbh-patched")" == "$hash" ]]; then
       printf 'patched %s (up to date)\n' "$c"
       continue

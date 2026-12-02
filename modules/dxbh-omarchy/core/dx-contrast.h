@@ -31,7 +31,8 @@ const gchar *	dx_color_on_accent	(const DxRgb *accent);
 
 /* @define-color lines for the accent provider. Always redefines dx_accent
  * and dx_on_accent; dx_focus_ring and dx_unread only when the accent has at
- * least 3:1 against @view_bg (else the theme keeps its own values). NULL
+ * least 3:1 against @view_bg (else the theme keeps its own values), and
+ * dx_selected_bg as a tint of the accent over @view_bg when it is known. NULL
  * when @accent is not a colour, so the theme accent stays. */
 gchar *		dx_accent_css		(const gchar *accent,
 					 const gchar *view_bg);

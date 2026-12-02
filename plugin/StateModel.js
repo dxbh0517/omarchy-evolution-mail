@@ -6,7 +6,7 @@
 .pragma library
 
 var STATES = ["setup", "building", "idle", "unread", "stopped", "error"]
-var THEMES = ["auto", "daylight", "nightfall", "graphite", "sandstone"]
+var THEMES = ["auto", "daylight", "nightfall", "harbor", "ink-bone", "signal"]
 var PREF_KEYS = ["theme", "accent-source", "accent-custom", "omarchy-accent",
   "omarchy-mono-font", "omarchy-color-scheme", "ui-font", "mono-font", "density",
   "keep-running", "notify-sound", "notify-sound-name", "bar-show-preview"]
@@ -210,4 +210,4 @@ function resolveTheme(theme, colorScheme) {
   return isDarkScheme(colorScheme) ? "nightfall" : "daylight"
 }
 
-function themeIsDark(name) { return name === "nightfall" || name === "graphite" }
+function themeIsDark(name) { return name === "nightfall" || name === "signal" }

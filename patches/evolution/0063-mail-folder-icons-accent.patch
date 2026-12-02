@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 17:47:23 -0500
+Subject: [PATCH] mail: account folder icons in the accent
+
+Sectioned, folder icons are drawn in the accent like the Mailboxes rows;
+a tree view tints symbolic icons with its text colour, so the icon is
+rendered in the accent and given to the renderer as a surface.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A3 (sidebar)
+Patch-Name: mail-folder-icons-accent
+---
+ src/mail/em-folder-tree.c | 42 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index fd6fc2234a348eb49cd0d98720459d2ce6f381c3..e67ff48d01c5bc82374fd6ea624f448fc63f5365 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -1368,6 +1368,45 @@ folder_tree_get_cached_custom_icon (EMFolderTree *self,
+ 	return G_ICON (pixbuf);
+ }
+ 
++/* Sectioned, folder icons take the accent like the Mailboxes rows above.
++ * A tree view colours symbolic icons with its text colour, so the icon is
++ * rendered here in the accent and handed to the renderer as a surface. */
++static gboolean
++folder_tree_set_accent_icon (EMFolderTree *self,
++			     GtkCellRenderer *renderer,
++			     GIcon *icon)
++{
++	GtkWidget *widget = GTK_WIDGET (self);
++	GtkIconInfo *info;
++	GdkPixbuf *pixbuf;
++	cairo_surface_t *surface;
++	GdkRGBA accent;
++	gint scale;
++
++	if (!self->priv->sectioned || !icon ||
++	    !gtk_style_context_lookup_color (gtk_widget_get_style_context (widget), "dx_accent", &accent))
++		return FALSE;
++
++	scale = gtk_widget_get_scale_factor (widget);
++	info = gtk_icon_theme_lookup_by_gicon_for_scale (
++		gtk_icon_theme_get_for_screen (gtk_widget_get_screen (widget)),
++		icon, 16, scale, GTK_ICON_LOOKUP_FORCE_SYMBOLIC | GTK_ICON_LOOKUP_FORCE_SIZE);
++	if (!info)
++		return FALSE;
++
++	pixbuf = gtk_icon_info_load_symbolic (info, &accent, NULL, NULL, NULL, NULL, NULL);
++	g_object_unref (info);
++	if (!pixbuf)
++		return FALSE;
++
++	surface = gdk_cairo_surface_create_from_pixbuf (pixbuf, scale, gtk_widget_get_window (widget));
++	g_object_set (renderer, "gicon", NULL, "surface", surface, NULL);
++	cairo_surface_destroy (surface);
++	g_object_unref (pixbuf);
++
++	return TRUE;
++}
++
+ static void
+ folder_tree_render_icon (GtkTreeViewColumn *column,
+                          GtkCellRenderer *renderer,
+@@ -1467,7 +1506,8 @@ folder_tree_render_icon (GtkTreeViewColumn *column,
+ 		}
+ 	}
+ 
+-	g_object_set (renderer, "gicon", icon, NULL);
++	if (!folder_tree_set_accent_icon (self, renderer, icon))
++		g_object_set (renderer, "surface", NULL, "gicon", icon, NULL);
+ 
+ 	g_clear_object (&custom_icon);
+ 	g_object_unref (icon);

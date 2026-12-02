@@ -109,9 +109,9 @@ TestCase {
     compare(p["keep-running"], true)
     compare(p["omarchy-mono-font"], "Old Mono")
     compare(Object.keys(p).length, 13)
-    var m = SM.parseMonitorLine("theme: 'graphite'")
+    var m = SM.parseMonitorLine("theme: 'signal'")
     compare(m.key, "theme")
-    compare(m.value, "graphite")
+    compare(m.value, "signal")
     compare(SM.parseMonitorLine("garbage"), null)
     compare(SM.parseMonitorLine("color-scheme: 'prefer-dark'").value, "prefer-dark")
   }
@@ -127,7 +127,7 @@ TestCase {
     compare(SM.resolveTheme("auto", "prefer-dark"), "nightfall")
     compare(SM.resolveTheme("auto", "default"), "daylight")
     compare(SM.resolveTheme(undefined, "prefer-light"), "daylight")
-    compare(SM.resolveTheme("graphite", "prefer-light"), "graphite")
+    compare(SM.resolveTheme("signal", "prefer-light"), "signal")
     compare(SM.resolveTheme("bogus", "prefer-dark"), "nightfall")
   }
 }

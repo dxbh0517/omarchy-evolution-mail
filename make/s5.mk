@@ -33,5 +33,5 @@ lint-s5: qmllint-s5 theme-previews-s5
 lint:: lint-s5
 
 test-qml::
-	QML_XHR_ALLOW_FILE_READ=1 QT_QPA_PLATFORM=$${QT_QPA_PLATFORM:-offscreen} \
+	QML_XHR_ALLOW_FILE_READ=1 QT_QPA_PLATFORM=$${DXBH_TEST_QPA:-offscreen} \
 	  qmltestrunner -import "$(REPO)/tests/qml/imports" -input "$(REPO)/tests/qml"

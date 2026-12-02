@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 12:37:00 -0500
+Subject: [PATCH] e-util: cell text base weight, empty-row collapse, themed
+ grid line
+
+ECellText gains a base weight for rows outside the bold column and can
+report zero height for empty text, so a three-line row without a preview
+has no blank line. ETable grid lines use the theme's dx_separator colour
+at 1px when the theme defines it.
+
+Upstream-Status: Pending [general ETable options]
+Covers: DESIGN.md A4 (row weight and dividers)
+Patch-Name: e-util-cell-text-weight-grid
+---
+ src/e-util/e-cell-text.c  | 75 +++++++++++++++++++++++++++++++++++++--
+ src/e-util/e-cell-text.h  |  4 +++
+ src/e-util/e-table-item.c | 20 +++++++----
+ 3 files changed, 90 insertions(+), 9 deletions(-)
+
+diff --git a/src/e-util/e-cell-text.c b/src/e-util/e-cell-text.c
+index 97cfa61112adaabc4fa08c8d9bfc826b1e2790c4..9f7e6befdf72ef23d981d5d06c91198595a44bee 100644
+--- a/src/e-util/e-cell-text.c
++++ b/src/e-util/e-cell-text.c
+@@ -87,6 +87,8 @@ static GdkAtom clipboard_atom = GDK_NONE;
+ 
+ typedef struct _ECellTextPrivate {
+ 	PangoEllipsizeMode ellipsize_mode;
++	PangoWeight base_weight;
++	gboolean collapse_empty;
+ } ECellTextPrivate;
+ 
+ G_DEFINE_TYPE_WITH_PRIVATE (ECellText, e_cell_text, E_TYPE_CELL)
+@@ -397,9 +399,11 @@ build_attr_list (ECellTextView *text_view,
+ 
+ 	ECellView *ecell_view = (ECellView *) text_view;
+ 	ECellText *ect = E_CELL_TEXT (ecell_view->ecell);
++	ECellTextPrivate *priv = e_cell_text_get_instance_private (ect);
+ 	PangoAttrList *attrs = out_attrs_span ? NULL : pango_attr_list_new ();
+ 	gboolean bold, strikeout, underline, italic;
+ 	gint strikeout_color = 0;
++	PangoWeight weight;
+ 
+ 	bold = ect->bold_column >= 0 &&
+ 		row >= 0 &&
+@@ -419,12 +423,15 @@ build_attr_list (ECellTextView *text_view,
+ 
+ 	#define ensure_attrs_span() { if (out_attrs_span && !*out_attrs_span) *out_attrs_span = g_string_new ("<span"); }
+ 
+-	if (bold) {
++	/* The bold column wins; otherwise the cell's base weight, if any. */
++	weight = bold ? PANGO_WEIGHT_BOLD : priv->base_weight;
++
++	if (weight != PANGO_WEIGHT_NORMAL) {
+ 		if (out_attrs_span) {
+ 			ensure_attrs_span ();
+-			g_string_append (*out_attrs_span, " weight='bold'");
++			g_string_append_printf (*out_attrs_span, " weight='%d'", (gint) weight);
+ 		} else {
+-			PangoAttribute *attr = pango_attr_weight_new (PANGO_WEIGHT_BOLD);
++			PangoAttribute *attr = pango_attr_weight_new (weight);
+ 			attr->start_index = 0;
+ 			attr->end_index = text_length;
+ 
+@@ -1211,9 +1218,24 @@ ect_height (ECellView *ecell_view,
+             gint row)
+ {
+ 	ECellTextView *text_view = (ECellTextView *) ecell_view;
++	ECellText *ect = E_CELL_TEXT (ecell_view->ecell);
++	ECellTextPrivate *priv = e_cell_text_get_instance_private (ect);
+ 	gint height;
+ 	PangoLayout *layout;
+ 
++	/* Row -1 asks for a typical height, so it keeps the full line. */
++	if (priv->collapse_empty && row >= 0) {
++		gchar *text;
++		gboolean empty;
++
++		text = e_cell_text_get_text (ect, ecell_view->e_table_model, model_col, row);
++		empty = !text || !*text;
++		e_cell_text_free_text (ect, ecell_view->e_table_model, model_col, text);
++
++		if (empty)
++			return 0;
++	}
++
+ 	layout = generate_layout (text_view, model_col, view_col, row, 0);
+ 	pango_layout_get_pixel_size (layout, NULL, &height);
+ 	g_object_unref (layout);
+@@ -2046,6 +2068,7 @@ e_cell_text_init (ECellText *ect)
+ 	ECellTextPrivate *priv = e_cell_text_get_instance_private (ect);
+ 
+ 	priv->ellipsize_mode = PANGO_ELLIPSIZE_END;
++	priv->base_weight = PANGO_WEIGHT_NORMAL;
+ 
+ 	ect->ellipsis = g_strdup (ellipsis_default);
+ 	ect->use_ellipsis = use_ellipsis_default;
+@@ -2105,6 +2128,52 @@ e_cell_text_set_style_class (ECellText *cell,
+ 		g_strdup (style_class && *style_class ? style_class : NULL), g_free);
+ }
+ 
++/**
++ * e_cell_text_set_base_weight:
++ * @cell: an #ECellText
++ * @weight: a #PangoWeight
++ *
++ * Draws the text in @weight on rows where the "bold-column" is not set,
++ * e.g. a semibold sender that turns bold when the message is unread.
++ * The default is %PANGO_WEIGHT_NORMAL.
++ *
++ * Since: 3.62
++ **/
++void
++e_cell_text_set_base_weight (ECellText *cell,
++			     PangoWeight weight)
++{
++	ECellTextPrivate *priv;
++
++	g_return_if_fail (E_IS_CELL_TEXT (cell));
++
++	priv = e_cell_text_get_instance_private (cell);
++	priv->base_weight = weight;
++}
++
++/**
++ * e_cell_text_set_collapse_empty:
++ * @cell: an #ECellText
++ * @collapse_empty: whether an empty value takes no height
++ *
++ * With @collapse_empty, a row whose text is empty reports a height of
++ * zero, so a stacked cell (e.g. in an #ECellVbox) leaves no blank line
++ * for it. The table needs its "uniform-row-height" off to show that.
++ *
++ * Since: 3.62
++ **/
++void
++e_cell_text_set_collapse_empty (ECellText *cell,
++				gboolean collapse_empty)
++{
++	ECellTextPrivate *priv;
++
++	g_return_if_fail (E_IS_CELL_TEXT (cell));
++
++	priv = e_cell_text_get_instance_private (cell);
++	priv->collapse_empty = collapse_empty;
++}
++
+ ECell *
+ e_cell_text_new (const gchar *fontname,
+                  GtkJustification justify)
+diff --git a/src/e-util/e-cell-text.h b/src/e-util/e-cell-text.h
+index 165a167aceede64b9d71f6ccac0a363b777ef7f7..1cab27ee1ccbc97783efb1e31e5d110a22a36f98 100644
+--- a/src/e-util/e-cell-text.h
++++ b/src/e-util/e-cell-text.h
+@@ -115,6 +115,10 @@ ECell *		e_cell_text_construct		(ECellText *cell,
+ 						 GtkJustification justify);
+ void		e_cell_text_set_style_class	(ECellText *cell,
+ 						 const gchar *style_class);
++void		e_cell_text_set_base_weight	(ECellText *cell,
++						 PangoWeight weight);
++void		e_cell_text_set_collapse_empty	(ECellText *cell,
++						 gboolean collapse_empty);
+ 
+ /* Gets the value from the model and converts it into a string. In ECellText
+  * itself, the value is assumed to be a gchar * and so needs no conversion.
+diff --git a/src/e-util/e-table-item.c b/src/e-util/e-table-item.c
+index 26adc779ee70aab4fe2732ede9e81ac3240621a1..17a016b40dbd4cac49f8918a1b048add2ec4082c 100644
+--- a/src/e-util/e-table-item.c
++++ b/src/e-util/e-table-item.c
+@@ -1870,6 +1870,7 @@ static void
+ eti_draw_grid_line (ETableItem *eti,
+                     cairo_t *cr,
+                     const GdkRGBA *rgba,
++                    gdouble line_width,
+                     gint x1,
+                     gint y1,
+                     gint x2,
+@@ -1877,7 +1878,7 @@ eti_draw_grid_line (ETableItem *eti,
+ {
+ 	cairo_save (cr);
+ 
+-	cairo_set_line_width (cr, 0.5);
++	cairo_set_line_width (cr, line_width);
+ 	gdk_cairo_set_source_rgba (cr, rgba);
+ 
+ 	cairo_move_to (cr, x1 - 0.5, y1 + 0.5);
+@@ -1908,10 +1909,17 @@ eti_draw (GnomeCanvasItem *item,
+ 	gdouble eti_base_x, eti_base_y, lower_right_y, lower_right_x;
+ 	GtkWidget *canvas = GTK_WIDGET (item->canvas);
+ 	GdkRGBA line_color;
++	gdouble line_width = 0.5;
+ 	gint height_extra = eti->horizontal_draw_grid ? 1 : 0;
+ 
+-	e_utils_get_theme_color (canvas, "theme_bg_color", E_UTILS_DEFAULT_THEME_BG_COLOR, &line_color);
+-	e_utils_shade_color (&line_color, &line_color, E_UTILS_DARKNESS_MULT);
++	/* A theme separator colour is drawn as is, one full pixel wide;
++	 * otherwise a half-pixel line of the shaded background. */
++	if (gtk_style_context_lookup_color (gtk_widget_get_style_context (canvas), "dx_separator", &line_color)) {
++		line_width = 1.0;
++	} else {
++		e_utils_get_theme_color (canvas, "theme_bg_color", E_UTILS_DEFAULT_THEME_BG_COLOR, &line_color);
++		e_utils_shade_color (&line_color, &line_color, E_UTILS_DARKNESS_MULT);
++	}
+ 
+ 	/*
+ 	 * Find out our real position after grouping
+@@ -2005,7 +2013,7 @@ eti_draw (GnomeCanvasItem *item,
+ 	f_found = FALSE;
+ 
+ 	if (eti->horizontal_draw_grid && first_row == 0)
+-		eti_draw_grid_line (eti, cr, &line_color, eti_base_x - x, yd, eti_base_x + eti->width - x, yd);
++		eti_draw_grid_line (eti, cr, &line_color, line_width, eti_base_x - x, yd, eti_base_x + eti->width - x, yd);
+ 
+ 	yd += height_extra;
+ 
+@@ -2155,7 +2163,7 @@ eti_draw (GnomeCanvasItem *item,
+ 		yd += height;
+ 
+ 		if (eti->horizontal_draw_grid) {
+-			eti_draw_grid_line (eti, cr, &line_color, eti_base_x - x, yd, eti_base_x + eti->width - x, yd);
++			eti_draw_grid_line (eti, cr, &line_color, line_width, eti_base_x - x, yd, eti_base_x + eti->width - x, yd);
+ 			yd++;
+ 		}
+ 	}
+@@ -2166,7 +2174,7 @@ eti_draw (GnomeCanvasItem *item,
+ 		for (col = first_col; col <= last_col; col++) {
+ 			ETableCol *ecol = e_table_header_get_column (eti->header, col);
+ 
+-			eti_draw_grid_line (eti, cr, &line_color, xd, y_offset, xd, yd - 1);
++			eti_draw_grid_line (eti, cr, &line_color, line_width, xd, y_offset, xd, yd - 1);
+ 
+ 			/*
+ 			 * This looks wierd, but it is to draw the last line

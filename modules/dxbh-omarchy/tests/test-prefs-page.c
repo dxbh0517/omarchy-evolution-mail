@@ -27,16 +27,16 @@ test_page (void)
 	w = dx_prefs_page_find (page, "theme");
 	g_assert_nonnull (w);
 	g_assert_cmpstr (gtk_combo_box_get_active_id (GTK_COMBO_BOX (w)), ==, "auto");
-	gtk_combo_box_set_active_id (GTK_COMBO_BOX (w), "sandstone");
+	gtk_combo_box_set_active_id (GTK_COMBO_BOX (w), "ink-bone");
 	value = g_settings_get_string (settings, "theme");
-	g_assert_cmpstr (value, ==, "sandstone");
-	g_settings_set_string (settings, "theme", "graphite");
-	g_assert_cmpstr (gtk_combo_box_get_active_id (GTK_COMBO_BOX (w)), ==, "graphite");
+	g_assert_cmpstr (value, ==, "ink-bone");
+	g_settings_set_string (settings, "theme", "signal");
+	g_assert_cmpstr (gtk_combo_box_get_active_id (GTK_COMBO_BOX (w)), ==, "signal");
 
 	/* Status label follows the resolved theme and carries .dx-status-ok. */
 	w = dx_prefs_page_find (page, "status");
 	g_assert_nonnull (w);
-	g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (w)), ==, "Active theme: Graphite");
+	g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (w)), ==, "Active theme: Signal");
 	g_assert_true (gtk_style_context_has_class (gtk_widget_get_style_context (w), "dx-status-ok"));
 
 	/* Density. */

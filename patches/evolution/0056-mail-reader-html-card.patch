@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 13:11:54 -0500
+Subject: [PATCH] mail: HTML mail as a rounded card on the reader inset
+
+HTML parts keep their own colours and layout inside a card that starts on
+the reader header's left edge, with a hairline border in the theme's
+separator colour and rounded corners, instead of filling the pane.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A5 (reader)
+Patch-Name: mail-reader-html-card
+---
+ src/mail/e-mail-paned-view.c | 46 +++++++++++++++++++++++++++++-------
+ 1 file changed, 37 insertions(+), 9 deletions(-)
+
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index 40fdc2d9990adcc01f16a6e0acd718734c98c577..8508a3dceece0c93f73588bcb8e8abef767835cd 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -730,6 +730,26 @@ mail_paned_view_display_content_loaded_cb (EWebView *web_view,
+ 			"body", style, cancellable);
+ 		g_free (style);
+ 
++		/* One reader surface: the page behind the message (and an
++		 * HTML card) is the header's own background. */
++		{
++			GdkRGBA bg;
++
++			if (gtk_style_context_lookup_color (context, "dx_view_bg", &bg)) {
++				gchar *bg_str = gdk_rgba_to_string (&bg);
++
++				style = g_strdup_printf ("background-color: %s !important", bg_str);
++				e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, "", DX_READER_STYLE_SHEET,
++					/* Outranks the formatter's own !important
++					 * ".-e-mail-formatter-body-color" rule. */
++					"html, html body, html body.-e-mail-formatter-body-color, "
++					"html body .-e-mail-formatter-body-color, html body .-e-web-view-background-color",
++					style, cancellable);
++				g_free (style);
++				g_free (bg_str);
++			}
++		}
++
+ 		/* Plain frames lose their outline; signed and encrypted
+ 		 * parts keep the coloured security frame. */
+ 		e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, "", DX_READER_STYLE_SHEET,
+@@ -764,24 +784,32 @@ mail_paned_view_display_content_loaded_cb (EWebView *web_view,
+ 		} else if (part && e_mail_part_get_mime_type (part) &&
+ 			   g_ascii_strcasecmp (e_mail_part_get_mime_type (part), "text/html") == 0 &&
+ 			   !strchr (iframe_id, '"') && !strchr (iframe_id, '\\')) {
+-			GtkStyleContext *context;
+-			GtkBorder padding = { 0, };
+-			gchar *selector, *style;
++			GdkRGBA border;
++			gchar *selector, *style, *border_str;
+ 
+-			/* HTML mail brings its own layout and background: let
+-			 * its frame fill the reader from edge to edge. */
+-			context = gtk_widget_get_style_context (self->priv->reader_header);
+-			gtk_style_context_get_padding (context, gtk_style_context_get_state (context), &padding);
++			/* HTML mail keeps its own colours and layout inside a
++			 * rounded "paper" card on the reader's inset, so it
++			 * shares the header's left edge. */
++			if (!gtk_style_context_lookup_color (gtk_widget_get_style_context (self->priv->reader_header),
++				"dx_separator", &border))
++				gdk_rgba_parse (&border, "rgba(128,128,128,0.3)");
++			border_str = gdk_rgba_to_string (&border);
+ 
+ 			selector = g_strdup_printf ("iframe[id=\"%s%s\"]", iframe_id,
+ 				g_str_has_suffix (iframe_id, ".iframe") ? "" : ".iframe");
+ 			style = g_strdup_printf (
+-				"margin-left: -%dpx !important; width: calc(100%% + %dpx) !important; border: none !important",
+-				padding.left, padding.left + padding.right);
++				/* content-box: the border adds outside, so the frame
++				 * keeps its measured height and shows no scrollbar. */
++				"width: calc(100%% - 10px) !important; box-sizing: content-box !important; "
++				"border: 1px solid %s !important; border-radius: 12px !important; "
++				"margin: 0 4px 16px 4px !important; overflow: hidden !important; "
++				"clip-path: inset(0 round 12px)",
++				border_str);
+ 			e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, "", DX_READER_STYLE_SHEET,
+ 				selector, style, cancellable);
+ 			g_free (selector);
+ 			g_free (style);
++			g_free (border_str);
+ 		}
+ 
+ 		g_clear_object (&part);

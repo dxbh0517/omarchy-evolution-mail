@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:18:44 -0500
+Subject: [PATCH] mail: Snooze menu and the waker that brings mail back
+
+A Snooze submenu (Later Today, Tomorrow, This Weekend, Next Week, Pick
+Date & Time...) in the Message menu and the message context menu, enabled
+with a selection. A waker runs a minute after startup and then every
+minute: due messages in each account's Snoozed folder lose their tag, are
+marked unread and move back to the Inbox. Offline accounts are skipped.
+
+Upstream-Status: Inappropriate [feature for this distribution]
+Covers: DESIGN.md A4 (Snooze, as in the mockups)
+Patch-Name: mail-snooze-menu-waker
+---
+ src/mail/e-mail-backend.c |   4 ++
+ src/mail/e-mail-reader.c  |  76 ++++++++++++++++++++++++
+ src/mail/e-mail-snooze.c  | 122 ++++++++++++++++++++++++++++++++++++++
+ src/mail/e-mail-snooze.h  |   1 +
+ 4 files changed, 203 insertions(+)
+
+diff --git a/src/mail/e-mail-backend.c b/src/mail/e-mail-backend.c
+index 50196e6104d98e2265af277bb93a91f5eccd0a6f..3327a723d904ed696fbe24738c49b28ac6f3eb6f 100644
+--- a/src/mail/e-mail-backend.c
++++ b/src/mail/e-mail-backend.c
+@@ -16,6 +16,7 @@
+ 
+ #include "e-mail-folder-tweaks.h"
+ #include "e-mail-migrate.h"
++#include "e-mail-snooze.h"
+ #include "e-mail-ui-session.h"
+ #include "em-event.h"
+ #include "em-folder-tree-model.h"
+@@ -1503,6 +1504,9 @@ mail_backend_constructed (GObject *object)
+ 
+ 	mail_config_init (self->priv->session);
+ 
++	/* Return due snoozed messages to their Inbox */
++	e_mail_snooze_start_waker (self->priv->session);
++
+ 	mail_msg_register_activities (
+ 		mail_mt_create_activity,
+ 		mail_mt_submit_activity,
+diff --git a/src/mail/e-mail-reader.c b/src/mail/e-mail-reader.c
+index ddd187f848cac9bada284fd210d59256d271ff9c..0b453ca2c1b90fd5872475dbc18a77db948a167c 100644
+--- a/src/mail/e-mail-reader.c
++++ b/src/mail/e-mail-reader.c
+@@ -26,6 +26,7 @@
+ #include "e-mail-notes.h"
+ #include "e-mail-reader-utils.h"
+ #include "e-mail-remote-content-popover.h"
++#include "e-mail-snooze.h"
+ #include "e-mail-ui-session.h"
+ #include "e-mail-view.h"
+ #include "em-composer-utils.h"
+@@ -840,6 +841,33 @@ action_mail_flag_for_followup_cb (EUIAction *action,
+ 	g_ptr_array_unref (uids);
+ }
+ 
++static void
++action_mail_snooze_cb (EUIAction *action,
++		       GVariant *parameter,
++		       gpointer user_data)
++{
++	EMailReader *reader = user_data;
++	GPtrArray *uids;
++	GDateTime *until;
++
++	/* Before the picker runs, which can change the selection */
++	uids = e_mail_reader_get_selected_uids_with_collapsed_threads (reader);
++	if (!uids || !uids->len) {
++		g_clear_pointer (&uids, g_ptr_array_unref);
++		return;
++	}
++
++	until = e_mail_snooze_dup_preset_time (g_action_get_name (G_ACTION (action)),
++		e_mail_reader_get_window (reader));
++
++	if (until) {
++		e_mail_snooze_messages (reader, uids, until);
++		g_date_time_unref (until);
++	}
++
++	g_ptr_array_unref (uids);
++}
++
+ static void
+ action_mail_forward_cb (EUIAction *action,
+ 			GVariant *parameter,
+@@ -3221,6 +3249,18 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		  N_("Flag the selected messages for follow-up"),
+ 		  action_mail_flag_for_followup_cb, NULL, NULL, NULL },
+ 
++		/* Snooze presets; the wake time comes from e_mail_snooze_dup_preset_time() */
++		{ "mail-snooze-later-today", NULL, N_("_Later Today"), NULL,
++		  N_("Bring the selected messages back in about three hours"), action_mail_snooze_cb, NULL, NULL, NULL },
++		{ "mail-snooze-tomorrow", NULL, N_("_Tomorrow"), NULL,
++		  N_("Bring the selected messages back tomorrow at 8:00"), action_mail_snooze_cb, NULL, NULL, NULL },
++		{ "mail-snooze-weekend", NULL, N_("This _Weekend"), NULL,
++		  N_("Bring the selected messages back on Saturday at 8:00"), action_mail_snooze_cb, NULL, NULL, NULL },
++		{ "mail-snooze-next-week", NULL, N_("_Next Week"), NULL,
++		  N_("Bring the selected messages back on Monday at 8:00"), action_mail_snooze_cb, NULL, NULL, NULL },
++		{ "mail-snooze-pick", NULL, N_("_Pick Date & Time…"), NULL,
++		  N_("Choose when the selected messages come back"), action_mail_snooze_cb, NULL, NULL, NULL },
++
+ 		{ "mail-forward",
+ 		  "mail-forward",
+ 		  N_("_Forward"),
+@@ -3589,6 +3629,7 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		{ "mail-goto-menu", NULL, N_("_Go To"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "mail-mark-as-menu", NULL, N_("Mar_k As"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "mail-message-menu", NULL, N_("_Message"), NULL, NULL, NULL, NULL, NULL, NULL },
++		{ "mail-snooze-menu", "alarm-symbolic", N_("Sn_ooze"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "mail-zoom-menu", NULL, N_("_Zoom"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "EMailReader::charset-menu", NULL, N_("Ch_aracter Encoding"), NULL, NULL, NULL, "s", "''", charset_menu_change_state_cb },
+ 		{ "EMailReader::mail-reply-group", NULL, N_("_Group Reply"), NULL, NULL, NULL, NULL, NULL, NULL },
+@@ -3627,6 +3668,23 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		  action_mail_search_folder_from_subject_cb, NULL, NULL, NULL },
+ 	};
+ 
++	#define SNOOZE_SUBMENU \
++		"<submenu action='mail-snooze-menu'>" \
++		  "<item action='mail-snooze-later-today'/><item action='mail-snooze-tomorrow'/>" \
++		  "<item action='mail-snooze-weekend'/><item action='mail-snooze-next-week'/>" \
++		  "<separator/><item action='mail-snooze-pick'/>" \
++		"</submenu>"
++	static const gchar *snooze_eui =
++		"<eui>"
++		  "<menu id='main-menu'><placeholder id='custom-menus'><submenu action='mail-message-menu'>"
++		    "<separator/>" SNOOZE_SUBMENU
++		  "</submenu></placeholder></menu>"
++		  "<menu id='mail-message-popup' is-popup='true'><placeholder id='mail-message-popup-common-actions'>"
++		    SNOOZE_SUBMENU
++		  "</placeholder></menu>"
++		"</eui>";
++	#undef SNOOZE_SUBMENU
++
+ 	static const struct _secondary_label {
+ 		const gchar *action_name;
+ 		const gchar *secondary_label;
+@@ -3687,6 +3745,7 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		"mail-goto-menu",
+ 		"mail-mark-as-menu",
+ 		"mail-message-menu",
++		"mail-snooze-menu",
+ 		"mail-zoom-menu",
+ 		"EMailReader::charset-menu",
+ 		"EMailReader::mail-label-actions",
+@@ -3707,6 +3766,13 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 
+ 	g_clear_error (&local_error);
+ 
++	/* Snooze: at the end of the Message menu, and in the context menu's
++	 * shared placeholder, so the order of .eui merges does not matter. */
++	if (!e_ui_parser_merge_data (e_ui_manager_get_parser (ui_manager), snooze_eui, -1, &local_error))
++		g_warning ("%s: Failed to merge snooze menus: %s", G_STRFUNC, local_error ? local_error->message : "Unknown error");
++
++	g_clear_error (&local_error);
++
+ 	priv = E_MAIL_READER_GET_PRIVATE (self);
+ 	priv->reply_group_menu = G_MENU_MODEL (e_ui_manager_create_item (ui_manager, "mail-reply-group-menu"));
+ 	priv->forward_as_menu = G_MENU_MODEL (e_ui_manager_create_item (ui_manager, "mail-forward-as-menu"));
+@@ -5375,6 +5441,11 @@ mail_reader_update_actions (EMailReader *reader,
+ 	gboolean single_message_selected;
+ 	gboolean first_message_selected = FALSE;
+ 	gboolean last_message_selected = FALSE;
++	const gchar *snooze_actions[] = {
++		"mail-snooze-menu", "mail-snooze-later-today", "mail-snooze-tomorrow",
++		"mail-snooze-weekend", "mail-snooze-next-week", "mail-snooze-pick"
++	};
++	guint ii;
+ 
+ 	have_enabled_account =
+ 		(state & E_MAIL_READER_HAVE_ENABLED_ACCOUNT);
+@@ -5453,6 +5524,11 @@ mail_reader_update_actions (EMailReader *reader,
+ 	action = e_mail_reader_get_action (reader, "mail-archive");
+ 	e_ui_action_set_sensitive (action, sensitive);
+ 
++	for (ii = 0; ii < G_N_ELEMENTS (snooze_actions); ii++) {
++		action = e_mail_reader_get_action (reader, snooze_actions[ii]);
++		e_ui_action_set_sensitive (action, any_messages_selected);
++	}
++
+ 	sensitive = any_messages_selected;
+ 	action = e_mail_reader_get_action (reader, "mail-check-for-junk");
+ 	e_ui_action_set_sensitive (action, sensitive);
+diff --git a/src/mail/e-mail-snooze.c b/src/mail/e-mail-snooze.c
+index e84336ae1fb0347323372c88bad6bf8d167098fe..9f01d7f5ac034f536ce2850b07cc01aff98a6e92 100644
+--- a/src/mail/e-mail-snooze.c
++++ b/src/mail/e-mail-snooze.c
+@@ -328,3 +328,125 @@ e_mail_snooze_messages (EMailReader *reader,
+ 	g_task_run_in_thread (task, snooze_messages_thread);
+ 	g_object_unref (task);
+ }
++
++static void
++snooze_wake_store (CamelStore *store,
++		   GDateTime *now)
++{
++	CamelFolder *snoozed, *inbox;
++	GPtrArray *uids, *due;
++	guint ii;
++
++	snoozed = snooze_ref_folder (store, FALSE, NULL, NULL);
++	if (!snoozed)
++		return;
++
++	due = g_ptr_array_new_with_free_func (g_free);
++	uids = camel_folder_dup_uids (snoozed);
++
++	for (ii = 0; uids && ii < uids->len; ii++) {
++		CamelMessageInfo *info = camel_folder_get_message_info (snoozed, g_ptr_array_index (uids, ii));
++		GDateTime *when = NULL;
++		gchar *tag = NULL;
++
++		/* Missing tag = leave alone */
++		if (info && !(camel_message_info_get_flags (info) & CAMEL_MESSAGE_DELETED))
++			tag = camel_message_info_dup_user_tag (info, E_MAIL_SNOOZE_USER_TAG);
++		if (tag && *tag)
++			when = g_date_time_new_from_iso8601 (tag, NULL);
++		if (when && g_date_time_compare (when, now) <= 0)
++			g_ptr_array_add (due, g_strdup (g_ptr_array_index (uids, ii)));
++
++		g_clear_pointer (&when, g_date_time_unref);
++		g_clear_object (&info);
++		g_free (tag);
++	}
++
++	inbox = due->len ? camel_store_get_inbox_folder_sync (store, NULL, NULL) : NULL;
++	if (inbox && inbox != snoozed)
++		snooze_move_sync (snoozed, due, inbox, NULL, TRUE, NULL, NULL);
++
++	g_clear_object (&inbox);
++	g_clear_pointer (&uids, g_ptr_array_unref);
++	g_ptr_array_unref (due);
++	g_object_unref (snoozed);
++}
++
++static void
++snooze_wake_thread (GTask *task,
++		    gpointer source_object,
++		    gpointer task_data,
++		    GCancellable *cancellable)
++{
++	EMailSession *session = task_data;
++	ESourceRegistry *registry = e_mail_session_get_registry (session);
++	GDateTime *now = g_date_time_new_now_utc ();
++	GList *services, *link;
++
++	services = camel_session_list_services (CAMEL_SESSION (session));
++
++	for (link = services; link; link = g_list_next (link)) {
++		CamelService *service = link->data;
++		ESource *source;
++
++		if (!CAMEL_IS_STORE (service) || CAMEL_IS_VEE_STORE (service) ||
++		    (CAMEL_IS_OFFLINE_STORE (service) && !camel_offline_store_get_online (CAMEL_OFFLINE_STORE (service))))
++			continue;
++
++		/* Skip disabled accounts */
++		source = e_source_registry_ref_source (registry, camel_service_get_uid (service));
++		if (!source || e_source_registry_check_enabled (registry, source))
++			snooze_wake_store (CAMEL_STORE (service), now);
++		g_clear_object (&source);
++	}
++
++	g_list_free_full (services, g_object_unref);
++	g_date_time_unref (now);
++	g_atomic_int_set (&waker_busy, 0);
++	g_task_return_boolean (task, TRUE);
++}
++
++static gboolean
++snooze_waker_tick_cb (gpointer user_data)
++{
++	EMailSession *session = g_weak_ref_get (&waker_session);
++	GTask *task;
++
++	if (!session)
++		return G_SOURCE_REMOVE;
++
++	if (camel_session_get_online (CAMEL_SESSION (session)) && g_atomic_int_compare_and_exchange (&waker_busy, 0, 1)) {
++		task = g_task_new (NULL, NULL, NULL, NULL);
++		g_task_set_task_data (task, g_object_ref (session), g_object_unref);
++		g_task_run_in_thread (task, snooze_wake_thread);
++		g_object_unref (task);
++	}
++
++	g_object_unref (session);
++
++	/* The early first run hands over to the once-a-minute timer */
++	if (GPOINTER_TO_INT (user_data)) {
++		e_named_timeout_add_seconds (60, snooze_waker_tick_cb, GINT_TO_POINTER (FALSE));
++		return G_SOURCE_REMOVE;
++	}
++
++	return G_SOURCE_CONTINUE;
++}
++
++/* Starts, once per process, the timer returning due snoozed messages */
++void
++e_mail_snooze_start_waker (EMailSession *session)
++{
++	static gboolean started = FALSE;
++
++	g_return_if_fail (E_IS_MAIL_SESSION (session));
++
++	if (started)
++		return;
++
++	started = TRUE;
++	g_weak_ref_init (&waker_session, session);
++
++	/* Give the accounts a moment to load and connect */
++	e_named_timeout_add_seconds (20, snooze_waker_tick_cb, GINT_TO_POINTER (TRUE));
++}
+diff --git a/src/mail/e-mail-snooze.h b/src/mail/e-mail-snooze.h
+index 04ad279bdace3f058279e48e71cbada97648db51..67379e94b499098a6f5afb493a0952c5a6382bbd 100644
+--- a/src/mail/e-mail-snooze.h
++++ b/src/mail/e-mail-snooze.h
+@@ -22,6 +22,7 @@ GDateTime *	e_mail_snooze_dup_preset_time	(const gchar *action_name,
+ void		e_mail_snooze_messages		(EMailReader *reader,
+ 						 GPtrArray *uids,
+ 						 GDateTime *until);
++void		e_mail_snooze_start_waker	(EMailSession *session);
+ 
+ G_END_DECLS
+ 

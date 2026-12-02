@@ -59,6 +59,18 @@ t_eq "patched content" "$(sed -n 2p "$tree/hello.txt")" "line 2"
 t_check "patched marker carries lockhash" test -s "$tree/.dxbh-patched"
 t_check "patch is idempotent" bash -c "'$ctl' patch 2>&1 | grep -q 'up to date'"
 
+# A module edit changes the lockhash but not the sources: no re-extract.
+mkdir -p "$T_ROOT/module"
+echo a >"$T_ROOT/module/x.c"
+export DXBH_EVOLUTION_MAIL_MODULES_DIR="$T_ROOT/module"
+"$ctl" patch >/dev/null 2>&1
+echo b >"$T_ROOT/module/x.c"
+t_check "module edit keeps sources up to date" bash -c "'$ctl' patch 2>&1 | grep -q 'up to date'"
+# A series edit does re-patch.
+printf '# edited\n0001-two.patch\n' >"$T_ROOT/patches/fakecomp/series"
+t_check "series edit re-patches" bash -c "'$ctl' patch 2>&1 | grep -q 'patched fakecomp (1 patches)'"
+unset DXBH_EVOLUTION_MAIL_MODULES_DIR
+
 cat >"$T_ROOT/patches/fakecomp/0002-bad.patch" <<'P'
 --- a/hello.txt
 +++ b/hello.txt

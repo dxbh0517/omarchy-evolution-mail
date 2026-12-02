@@ -264,6 +264,16 @@ cmd_build() {
   done
   dx_lock_check
   take_lock
+  # Re-apply the series when it changed; otherwise a patch edit would build
+  # stale sources under the new lockhash. A no-op when trees are current.
+  if [[ "$comp" != dxbh-omarchy ]]; then
+    local c
+    while IFS= read -r c; do
+      [[ -f "$(dx_tarball_path "$c")" ]] \
+        || dx_die "$DX_EXIT_BUILD" "sources for $c not fetched; run: evolution-mail-ctl fetch"
+    done < <(dx_lock_components)
+    dx_patch_all
+  fi
   dx_build "$comp" "$jobs" "$with_tests"
   if ((with_tests)); then dx_ctest; fi
 }

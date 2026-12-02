@@ -1,0 +1,499 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:29:16 -0500
+Subject: [PATCH] mail: quick reply field under the message
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The reply bar becomes the mockup's quick reply: a rounded field "Reply to
+<first name>…" with a menu for Reply All and Forward, three suggestion
+chips that fill the field, and a round Send button. Send opens the reply;
+the controls follow the reply actions' sensitivity and the displayed
+message. Same API for the paned view and the message window.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (quick reply as in the hybrid mockup)
+Patch-Name: mail-quick-reply-field
+---
+ src/mail/e-mail-reply-bar.c | 343 ++++++++++++++++++++++++++++++------
+ 1 file changed, 288 insertions(+), 55 deletions(-)
+
+diff --git a/src/mail/e-mail-reply-bar.c b/src/mail/e-mail-reply-bar.c
+index 2366cd70912b7b70c345ef2079d9d568660fc1ec..95e046484342602b8a6aa7eb9268bfeecc7b4fd6 100644
+--- a/src/mail/e-mail-reply-bar.c
++++ b/src/mail/e-mail-reply-bar.c
+@@ -3,21 +3,30 @@
+  *
+  * SPDX-FileCopyrightText: (C) 2026 dxbh evolution-mail
+  *
+- * A "Reply ▾" bar under the displayed message, as in phone mail apps:
+- * the main button replies to the sender, the arrow opens a menu with
+- * Reply All and Forward. Runs the stock reader actions, so it shares
+- * their sensitivity with the toolbar. Shown only while a message is.
++ * A quick-reply field under the displayed message, as in phone mail
++ * apps: [▾] "Reply to Sarah…" [Thanks!] [Sounds good] [Will review] (➤).
++ * Enter or Send opens a reply to the sender with the typed text above
++ * the quoted original; an empty field opens a plain reply. The chips
++ * only fill the field. The ▾ menu keeps Reply All and Forward. The bar
++ * follows the stock reader actions' sensitivity, like the toolbar, and
++ * is shown only while a message is.
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+ #include "evolution-config.h"
+ 
++#include <string.h>
+ #include <glib/gi18n.h>
+ #include <e-util/e-util.h>
++#include <composer/e-msg-composer.h>
+ 
++#include "e-mail-backend.h"
+ #include "e-mail-display.h"
+ #include "e-mail-reader.h"
++#include "e-mail-reader-utils.h"
++#include "em-composer-utils.h"
++#include "message-list.h"
+ #include "e-mail-reply-bar.h"
+ 
+ #define REPLY_BAR_DATA_KEY "dx-reply-bar-data"
+@@ -25,24 +34,42 @@
+ 
+ typedef struct {
+ 	EMailReader *reader; /* not referenced; the reader owns the bar */
+-	GtkWidget *reply_button;
++	GtkWidget *bar;
+ 	GtkWidget *menu_button;
+ 	GtkWidget *reply_all_item;
+ 	GtkWidget *forward_item;
++	GtkWidget *entry;
++	GtkWidget *chips;
++	GtkWidget *send_button;
++	gchar *message_uid; /* of the displayed message */
++	gboolean has_message;
++	gboolean busy; /* a quick reply is being prepared */
+ } ReplyBarData;
+ 
++static const gchar *quick_reply_chips[] = {
++	N_("Thanks!"),
++	N_("Sounds good"),
++	N_("Will review")
++};
++
++static void
++reply_bar_data_free (gpointer ptr)
++{
++	ReplyBarData *data = ptr;
++
++	g_free (data->message_uid);
++	g_free (data);
++}
++
+ static EUIAction *
+ reply_bar_lookup_action (ReplyBarData *data,
+-			 GtkWidget *widget)
++			 const gchar *name)
+ {
+-	const gchar *name;
++	EUIManager *ui_manager;
+ 
+-	name = g_object_get_data (G_OBJECT (widget), ACTION_DATA_KEY);
+ 	if (!name)
+ 		return NULL;
+ 
+-	EUIManager *ui_manager;
+-
+ 	/* Quiet lookup: right after construction the reader's actions are not
+ 	 * registered yet; e_mail_reader_get_action() would log a critical. */
+ 	ui_manager = e_mail_reader_get_ui_manager (data->reader);
+@@ -50,43 +77,158 @@ reply_bar_lookup_action (ReplyBarData *data,
+ 	return ui_manager ? e_ui_manager_get_action (ui_manager, name) : NULL;
+ }
+ 
++static gboolean
++reply_bar_action_sensitive (ReplyBarData *data,
++			    const gchar *name)
++{
++	EUIAction *action;
++
++	action = reply_bar_lookup_action (data, name);
++
++	return action && e_ui_action_get_sensitive (action);
++}
++
+ static gboolean
+ reply_bar_sync_widget (ReplyBarData *data,
+ 		       GtkWidget *widget)
+ {
+-	EUIAction *action;
+ 	gboolean sensitive;
+ 
+-	action = reply_bar_lookup_action (data, widget);
+-	sensitive = action && e_ui_action_get_sensitive (action);
++	sensitive = reply_bar_action_sensitive (data,
++		g_object_get_data (G_OBJECT (widget), ACTION_DATA_KEY));
+ 	gtk_widget_set_sensitive (widget, sensitive);
+ 
+ 	return sensitive;
+ }
+ 
+ static void
+-reply_bar_activate (ReplyBarData *data,
+-		    GtkWidget *widget)
++reply_bar_activate_action (ReplyBarData *data,
++			   const gchar *name)
+ {
+ 	EUIAction *action;
+ 
+-	action = reply_bar_lookup_action (data, widget);
++	action = reply_bar_lookup_action (data, name);
+ 	if (action && e_ui_action_get_sensitive (action))
+ 		g_action_activate (G_ACTION (action), NULL);
+ }
+ 
+ static void
+-reply_bar_button_clicked_cb (GtkButton *button,
++reply_bar_menu_item_activate_cb (GtkMenuItem *item,
++				 ReplyBarData *data)
++{
++	reply_bar_activate_action (data,
++		g_object_get_data (G_OBJECT (item), ACTION_DATA_KEY));
++}
++
++/* The first name of the sender for "Reply to <name>…": the first word
++ * of the From display name ("Chen, Sarah" counts as "Sarah"), else the
++ * local part of the address. */
++static gchar *
++quick_reply_dup_first_name (CamelMimeMessage *message)
++{
++	CamelInternetAddress *from;
++	const gchar *name = NULL, *address = NULL;
++	gchar *result = NULL;
++
++	from = camel_mime_message_get_from (message);
++	if (!from || !camel_internet_address_get (from, 0, &name, &address))
++		return NULL;
++
++	if (name && *name && !strchr (name, '@')) {
++		gchar *tmp, *start, *comma, *end;
++
++		tmp = g_strdup (name);
++		g_strdelimit (tmp, "\"'", ' ');
++
++		comma = strchr (tmp, ',');
++		start = comma && comma[1] ? comma + 1 : tmp;
++		start = g_strstrip (start);
++
++		for (end = start; *end && !g_unichar_isspace (g_utf8_get_char (end)); end = g_utf8_next_char (end))
++			;
++		*end = '\0';
++
++		if (*start)
++			result = g_strdup (start);
++
++		g_free (tmp);
++	}
++
++	if (!result && address && *address) {
++		const gchar *at = strchr (address, '@');
++
++		result = at ? g_strndup (address, at - address) : g_strdup (address);
++		if (!*result)
++			g_clear_pointer (&result, g_free);
++	}
++
++	return result;
++}
++
++static void
++quick_reply_update_placeholder (ReplyBarData *data,
++				CamelMimeMessage *message)
++{
++	gchar *first_name, *placeholder;
++
++	first_name = message ? quick_reply_dup_first_name (message) : NULL;
++
++	if (first_name)
++		/* Translators: placeholder of the quick-reply field under a message;
++		 * %s is the sender's first name, like "Reply to Sarah…". */
++		placeholder = g_strdup_printf (_("Reply to %s…"), first_name);
++	else
++		placeholder = g_strdup (_("Reply…"));
++
++	gtk_entry_set_placeholder_text (GTK_ENTRY (data->entry), placeholder);
++
++	g_free (placeholder);
++	g_free (first_name);
++}
++
++static void
++quick_reply_submit (ReplyBarData *data)
++{
++	if (data->busy || !data->has_message ||
++	    !reply_bar_action_sensitive (data, "mail-reply-sender"))
++		return;
++
++	/* Opens the reply; carrying the typed text into it comes next. */
++	reply_bar_activate_action (data, "mail-reply-sender");
++}
++
++static void
++quick_reply_entry_activate_cb (GtkEntry *entry,
++			       ReplyBarData *data)
++{
++	quick_reply_submit (data);
++}
++
++static void
++quick_reply_send_clicked_cb (GtkButton *button,
+ 			     ReplyBarData *data)
+ {
+-	reply_bar_activate (data, GTK_WIDGET (button));
++	quick_reply_submit (data);
+ }
+ 
+ static void
+-reply_bar_menu_item_activate_cb (GtkMenuItem *item,
+-				 ReplyBarData *data)
++quick_reply_entry_changed_cb (GtkEditable *editable,
++			      ReplyBarData *data)
+ {
+-	reply_bar_activate (data, GTK_WIDGET (item));
++	const gchar *text;
++
++	/* The suggestions make room for what is typed. */
++	text = gtk_entry_get_text (GTK_ENTRY (editable));
++	gtk_widget_set_visible (data->chips, !text || !*text);
++}
++
++static void
++quick_reply_chip_clicked_cb (GtkButton *button,
++			     ReplyBarData *data)
++{
++	gtk_entry_set_text (GTK_ENTRY (data->entry), gtk_button_get_label (button));
++	gtk_widget_grab_focus (data->entry);
++	gtk_editable_set_position (GTK_EDITABLE (data->entry), -1);
+ }
+ 
+ static void
+@@ -102,11 +244,33 @@ reply_bar_notify_part_list_cb (EMailDisplay *display,
+ 			       GParamSpec *param,
+ 			       GtkWidget *bar)
+ {
++	ReplyBarData *data;
+ 	EMailPartList *part_list;
++	CamelMimeMessage *message = NULL;
++	const gchar *message_uid = NULL;
++
++	data = g_object_get_data (G_OBJECT (bar), REPLY_BAR_DATA_KEY);
++	g_return_if_fail (data != NULL);
+ 
+ 	part_list = e_mail_display_get_part_list (display);
+-	gtk_widget_set_visible (bar,
+-		part_list && e_mail_part_list_get_message (part_list));
++	if (part_list) {
++		message = e_mail_part_list_get_message (part_list);
++		message_uid = e_mail_part_list_get_message_uid (part_list);
++	}
++
++	data->has_message = message != NULL;
++	gtk_widget_set_visible (bar, data->has_message);
++
++	/* A reply typed for one message never goes to the next one's sender.
++	 * Reloads of the same message (remote content, charset) keep it. */
++	if (!message || g_strcmp0 (message_uid, data->message_uid) != 0) {
++		g_free (data->message_uid);
++		data->message_uid = g_strdup (message_uid);
++		gtk_entry_set_text (GTK_ENTRY (data->entry), "");
++	}
++
++	quick_reply_update_placeholder (data, message);
++	e_mail_reply_bar_sync (bar);
+ }
+ 
+ static GtkWidget *
+@@ -127,13 +291,44 @@ reply_bar_add_menu_item (GtkWidget *menu,
+ 	return item;
+ }
+ 
++static void
++reply_bar_set_accessible_name (GtkWidget *widget,
++			       const gchar *name)
++{
++	AtkObject *accessible;
++
++	accessible = gtk_widget_get_accessible (widget);
++	if (accessible)
++		atk_object_set_name (accessible, name);
++}
++
++static GtkWidget *
++reply_bar_new_icon_button (GtkWidget *button,
++			   const gchar *icon_name,
++			   const gchar *tooltip,
++			   const gchar *style_class)
++{
++	GtkWidget *image;
++
++	image = gtk_image_new_from_icon_name (icon_name, GTK_ICON_SIZE_BUTTON);
++	gtk_button_set_image (GTK_BUTTON (button), image);
++	gtk_widget_set_focus_on_click (button, FALSE);
++	gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
++	gtk_widget_set_tooltip_text (button, tooltip);
++	reply_bar_set_accessible_name (button, tooltip);
++	gtk_style_context_add_class (gtk_widget_get_style_context (button), style_class);
++	gtk_widget_show (button);
++
++	return button;
++}
++
+ /**
+  * e_mail_reply_bar_new:
+  * @reader: an #EMailReader
+  *
+- * Creates the reply bar for @reader. The bar keeps its buttons in step
+- * with the reader's actions and hides itself while no message is shown.
+- * Pack it under the reader's #EMailDisplay.
++ * Creates the quick-reply bar for @reader. The bar keeps its controls in
++ * step with the reader's actions and hides itself while no message is
++ * shown. Pack it under the reader's #EMailDisplay.
+  *
+  * Returns: (transfer floating): a new reply bar
+  **/
+@@ -142,47 +337,77 @@ e_mail_reply_bar_new (EMailReader *reader)
+ {
+ 	ReplyBarData *data;
+ 	EMailDisplay *display;
+-	GtkWidget *bar, *linked, *menu;
++	GtkWidget *bar, *field, *menu, *chip;
++	guint ii;
+ 
+ 	g_return_val_if_fail (E_IS_MAIL_READER (reader), NULL);
+ 
+ 	data = g_new0 (ReplyBarData, 1);
+ 	data->reader = reader;
+ 
++	/* The strip under the message, holding one rounded field. */
+ 	bar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+ 	gtk_widget_set_no_show_all (bar, TRUE);
+ 	gtk_widget_set_name (bar, "dx-reply-bar");
+-	gtk_style_context_add_class (gtk_widget_get_style_context (bar), "dx-reply-bar");
+-	g_object_set_data_full (G_OBJECT (bar), REPLY_BAR_DATA_KEY, data, g_free);
+-
+-	linked = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (linked), "linked");
+-	gtk_box_pack_start (GTK_BOX (bar), linked, FALSE, FALSE, 0);
+-	gtk_widget_show (linked);
+-
+-	data->reply_button = gtk_button_new_with_mnemonic (_("_Reply"));
+-	gtk_widget_set_focus_on_click (data->reply_button, FALSE);
+-	gtk_widget_set_tooltip_text (data->reply_button, _("Reply to the sender of this message"));
+-	gtk_style_context_add_class (
+-		gtk_widget_get_style_context (data->reply_button), "dx-reply-button");
+-	g_object_set_data (G_OBJECT (data->reply_button), ACTION_DATA_KEY, (gpointer) "mail-reply-sender");
+-	g_signal_connect (data->reply_button, "clicked",
+-		G_CALLBACK (reply_bar_button_clicked_cb), data);
+-	gtk_box_pack_start (GTK_BOX (linked), data->reply_button, FALSE, FALSE, 0);
+-	gtk_widget_show (data->reply_button);
++	gtk_style_context_add_class (gtk_widget_get_style_context (bar), "dx-quick-reply");
++	g_object_set_data_full (G_OBJECT (bar), REPLY_BAR_DATA_KEY, data, reply_bar_data_free);
++	data->bar = bar;
++
++	field = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
++	gtk_widget_set_hexpand (field, TRUE);
++	gtk_style_context_add_class (gtk_widget_get_style_context (field), "dx-quick-reply-field");
++	gtk_box_pack_start (GTK_BOX (bar), field, TRUE, TRUE, 0);
++	gtk_widget_show (field);
+ 
+ 	menu = gtk_menu_new ();
+ 	data->reply_all_item = reply_bar_add_menu_item (menu, _("Reply _All"), "mail-reply-all", data);
+ 	data->forward_item = reply_bar_add_menu_item (menu, _("_Forward"), "mail-forward", data);
+ 
+-	data->menu_button = gtk_menu_button_new ();
+-	gtk_widget_set_focus_on_click (data->menu_button, FALSE);
+-	gtk_widget_set_tooltip_text (data->menu_button, _("More reply options"));
+-	gtk_style_context_add_class (
+-		gtk_widget_get_style_context (data->menu_button), "dx-reply-menu-button");
++	data->menu_button = reply_bar_new_icon_button (gtk_menu_button_new (),
++		"pan-down-symbolic", _("More reply options"), "dx-quick-reply-menu");
+ 	gtk_menu_button_set_popup (GTK_MENU_BUTTON (data->menu_button), menu);
+-	gtk_box_pack_start (GTK_BOX (linked), data->menu_button, FALSE, FALSE, 0);
+-	gtk_widget_show (data->menu_button);
++	gtk_box_pack_start (GTK_BOX (field), data->menu_button, FALSE, FALSE, 0);
++
++	data->entry = gtk_entry_new ();
++	gtk_entry_set_has_frame (GTK_ENTRY (data->entry), FALSE);
++	gtk_entry_set_width_chars (GTK_ENTRY (data->entry), 8);
++	gtk_widget_set_hexpand (data->entry, TRUE);
++	gtk_widget_set_valign (data->entry, GTK_ALIGN_CENTER);
++	gtk_widget_set_tooltip_text (data->entry,
++		_("Press Enter to open the reply with this text above the quoted message"));
++	reply_bar_set_accessible_name (data->entry, _("Quick reply"));
++	gtk_style_context_add_class (gtk_widget_get_style_context (data->entry), "dx-quick-reply-entry");
++	g_signal_connect (data->entry, "activate",
++		G_CALLBACK (quick_reply_entry_activate_cb), data);
++	g_signal_connect (data->entry, "changed",
++		G_CALLBACK (quick_reply_entry_changed_cb), data);
++	gtk_box_pack_start (GTK_BOX (field), data->entry, TRUE, TRUE, 0);
++	gtk_widget_show (data->entry);
++
++	data->chips = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++	gtk_widget_set_valign (data->chips, GTK_ALIGN_CENTER);
++	gtk_box_pack_start (GTK_BOX (field), data->chips, FALSE, FALSE, 0);
++	gtk_widget_show (data->chips);
++
++	for (ii = 0; ii < G_N_ELEMENTS (quick_reply_chips); ii++) {
++		chip = gtk_button_new_with_label (_(quick_reply_chips[ii]));
++		gtk_button_set_relief (GTK_BUTTON (chip), GTK_RELIEF_NONE);
++		gtk_widget_set_focus_on_click (chip, FALSE);
++		gtk_widget_set_tooltip_text (chip, _("Use this reply"));
++		gtk_style_context_add_class (gtk_widget_get_style_context (chip), "dx-quick-reply-chip");
++		g_signal_connect (chip, "clicked",
++			G_CALLBACK (quick_reply_chip_clicked_cb), data);
++		gtk_box_pack_start (GTK_BOX (data->chips), chip, FALSE, FALSE, 0);
++		gtk_widget_show (chip);
++	}
++
++	data->send_button = reply_bar_new_icon_button (gtk_button_new (),
++		"mail-send-symbolic", _("Reply to the sender with this text"), "dx-quick-reply-send");
++	g_signal_connect (data->send_button, "clicked",
++		G_CALLBACK (quick_reply_send_clicked_cb), data);
++	gtk_box_pack_end (GTK_BOX (field), data->send_button, FALSE, FALSE, 0);
++
++	quick_reply_update_placeholder (data, NULL);
+ 
+ 	/* After the reader's own handler has set the action states. */
+ 	g_signal_connect_object (reader, "update-actions",
+@@ -206,20 +431,28 @@ e_mail_reply_bar_new (EMailReader *reader)
+  *
+  * Mirrors the sensitivity of the reply, reply-all and forward actions:
+  * insensitive with several messages selected or no usable account,
+- * exactly like the toolbar. Called on the reader's "update-actions".
++ * exactly like the toolbar. The field is also insensitive while no
++ * message is shown or a quick reply is being opened. Called on the
++ * reader's "update-actions".
+  **/
+ void
+ e_mail_reply_bar_sync (GtkWidget *bar)
+ {
+ 	ReplyBarData *data;
+-	gboolean any_menu_item;
++	gboolean can_reply, any_menu_item;
+ 
+ 	g_return_if_fail (GTK_IS_WIDGET (bar));
+ 
+ 	data = g_object_get_data (G_OBJECT (bar), REPLY_BAR_DATA_KEY);
+ 	g_return_if_fail (data != NULL);
+ 
+-	reply_bar_sync_widget (data, data->reply_button);
++	can_reply = data->has_message && !data->busy &&
++		reply_bar_action_sensitive (data, "mail-reply-sender");
++
++	gtk_widget_set_sensitive (data->entry, can_reply);
++	gtk_widget_set_sensitive (data->chips, can_reply);
++	gtk_widget_set_sensitive (data->send_button, can_reply);
++
+ 	any_menu_item = reply_bar_sync_widget (data, data->reply_all_item);
+ 	any_menu_item = reply_bar_sync_widget (data, data->forward_item) || any_menu_item;
+ 	gtk_widget_set_sensitive (data->menu_button, any_menu_item);

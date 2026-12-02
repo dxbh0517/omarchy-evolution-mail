@@ -1,0 +1,373 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:01:11 -0500
+Subject: [PATCH] mail: EMailListHeader, folder title and tools above the list
+
+Folder name and the folder's total message count ("1,234 messages",
+not the loaded page), then refresh, a Sort by menu (Date newest first,
+Sender, Subject; it edits the tree's live sort info, by model column, so
+it works when the sort column is not visible) and an unread-only toggle
+using the stock "Unread Messages" search expression.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (message list header matches the mockups)
+Patch-Name: mail-list-header-widget
+---
+ src/mail/CMakeLists.txt       |   2 +
+ src/mail/e-mail-list-header.c | 299 ++++++++++++++++++++++++++++++++++
+ src/mail/e-mail-list-header.h |  20 +++
+ 3 files changed, 321 insertions(+)
+ create mode 100644 src/mail/e-mail-list-header.c
+ create mode 100644 src/mail/e-mail-list-header.h
+
+diff --git a/src/mail/CMakeLists.txt b/src/mail/CMakeLists.txt
+index e6e09915460bd1f8e81d150e33b747ede0dbe5d4..fa47337c63f18b52cf6892330e225060f3521062 100644
+--- a/src/mail/CMakeLists.txt
++++ b/src/mail/CMakeLists.txt
+@@ -73,6 +73,7 @@ set(SOURCES
+ 	e-mail-label-list-store.c
+ 	e-mail-label-manager.c
+ 	e-mail-label-tree-view.c
++	e-mail-list-header.c
+ 	e-mail-message-pane.c
+ 	e-mail-migrate.c
+ 	e-mail-notes.c
+@@ -166,6 +167,7 @@ set(HEADERS
+ 	e-mail-label-list-store.h
+ 	e-mail-label-manager.h
+ 	e-mail-label-tree-view.h
++	e-mail-list-header.h
+ 	e-mail-message-pane.h
+ 	e-mail-migrate.h
+ 	e-mail-notes.h
+diff --git a/src/mail/e-mail-list-header.c b/src/mail/e-mail-list-header.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f8caaab3ebc6f3fb8d6ea6951fd3bf25b13a6f4
+--- /dev/null
++++ b/src/mail/e-mail-list-header.c
+@@ -0,0 +1,299 @@
++/*
++ * e-mail-list-header.c
++ *
++ * SPDX-FileCopyrightText: (C) 2026 dxbh evolution-mail
++ *
++ * Header above the message list: folder name, message count, and a row
++ * with refresh, sort and an unread-only filter, as in the mockups.
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include "evolution-config.h"
++
++#include <string.h>
++#include <glib/gi18n.h>
++#include <e-util/e-util.h>
++
++#include <libemail-engine/libemail-engine.h>
++
++#include "e-mail-reader.h"
++#include "e-mail-reader-utils.h"
++#include "message-list.h"
++#include "e-mail-list-header.h"
++
++typedef struct {
++	EMailReader *reader;
++	GtkWidget *title_label;
++	GtkWidget *count_label;
++	GtkWidget *refresh_button;
++	GtkWidget *sort_button;
++	GtkWidget *filter_button;
++	gboolean unread_only;
++
++	gulong folder_loaded_id;
++	gulong message_list_built_id;
++} HeaderData;
++
++static void
++header_data_free (gpointer data)
++{
++	HeaderData *hd = data;
++
++	if (hd->folder_loaded_id != 0)
++		g_signal_handler_disconnect (hd->reader, hd->folder_loaded_id);
++	if (hd->message_list_built_id != 0) {
++		GtkWidget *ml = e_mail_reader_get_message_list (hd->reader);
++		if (ml != NULL)
++			g_signal_handler_disconnect (ml, hd->message_list_built_id);
++	}
++	g_object_unref (hd->reader);
++	g_free (hd);
++}
++
++static void
++update_folder (HeaderData *hd)
++{
++	CamelFolder *folder;
++	const gchar *display_name;
++
++	folder = e_mail_reader_ref_folder (hd->reader);
++	if (folder == NULL) {
++		gtk_label_set_text (GTK_LABEL (hd->title_label), _("Inbox"));
++		gtk_label_set_text (GTK_LABEL (hd->count_label), "");
++		return;
++	}
++
++	display_name = camel_folder_get_display_name (folder);
++	if (display_name == NULL || *display_name == '\0')
++		display_name = camel_folder_get_full_name (folder);
++	/* IMAP servers name the inbox "INBOX"; show it as everywhere else. */
++	if (display_name == NULL || g_ascii_strcasecmp (display_name, "INBOX") == 0)
++		display_name = _("Inbox");
++	gtk_label_set_text (GTK_LABEL (hd->title_label), display_name);
++
++	g_object_unref (folder);
++}
++
++/* The folder's total, as in the mockups ("1,234 messages"), not the rows
++ * loaded so far: the list loads in pages. */
++static void
++update_count (HeaderData *hd)
++{
++	CamelFolder *folder;
++	guint count;
++	gchar number[32];
++	gchar *text;
++
++	folder = e_mail_reader_ref_folder (hd->reader);
++	if (folder == NULL) {
++		gtk_label_set_text (GTK_LABEL (hd->count_label), "");
++		return;
++	}
++
++	count = camel_folder_get_message_count (folder);
++	g_object_unref (folder);
++
++	/* %' groups digits per the locale (glibc). */
++	snprintf (number, sizeof (number), "%'u", count);
++	text = g_strdup_printf (ngettext ("%s message", "%s messages", count), number);
++	gtk_label_set_text (GTK_LABEL (hd->count_label), text);
++	g_free (text);
++}
++
++static void
++folder_loaded_cb (EMailReader *reader,
++		  gpointer user_data)
++{
++	HeaderData *hd = user_data;
++
++	update_folder (hd);
++	update_count (hd);
++}
++
++static void
++message_list_built_cb (MessageList *message_list,
++		       gpointer user_data)
++{
++	HeaderData *hd = user_data;
++
++	update_count (hd);
++}
++
++static void
++refresh_clicked_cb (GtkButton *button,
++		    gpointer user_data)
++{
++	HeaderData *hd = user_data;
++	CamelFolder *folder;
++
++	folder = e_mail_reader_ref_folder (hd->reader);
++	if (folder != NULL) {
++		e_mail_reader_refresh_folder (hd->reader, folder);
++		g_object_unref (folder);
++	}
++}
++
++static void
++apply_sort (HeaderData *hd,
++	    gint model_col,
++	    GtkSortType direction,
++	    const gchar *label)
++{
++	GtkWidget *ml;
++	ETableSpecification *spec;
++	ETableColumnSpecification *column;
++	ETableSortInfo *sort_info;
++	gchar *text;
++
++	ml = e_mail_reader_get_message_list (hd->reader);
++	if (ml == NULL)
++		return;
++
++	/* The vertical view shows one composite column, so look the sort
++	 * column up in the full specification, not the visible columns. */
++	spec = e_tree_get_spec (E_TREE (ml));
++	column = spec ? e_table_specification_get_column_by_model_col (spec, model_col) : NULL;
++	sort_info = e_tree_table_adapter_get_sort_info (e_tree_get_table_adapter (E_TREE (ml)));
++	if (column == NULL || sort_info == NULL)
++		return;
++
++	/* The adapter re-sorts when its sort info changes. */
++	e_table_sort_info_sorting_truncate (sort_info, 0);
++	e_table_sort_info_sorting_insert (sort_info, 0, column, direction);
++
++	/* Translators: %s is a sort key such as "Date" */
++	text = g_strdup_printf (_("Sort by: %s"), label);
++	gtk_button_set_label (GTK_BUTTON (hd->sort_button), text);
++	g_free (text);
++}
++
++static void
++sort_date_cb (GtkMenuItem *item,
++	      gpointer user_data)
++{
++	apply_sort (user_data, COL_SENT, GTK_SORT_DESCENDING, _("Date"));
++}
++
++static void
++sort_sender_cb (GtkMenuItem *item,
++		gpointer user_data)
++{
++	apply_sort (user_data, COL_FROM, GTK_SORT_ASCENDING, _("Sender"));
++}
++
++static void
++sort_subject_cb (GtkMenuItem *item,
++		 gpointer user_data)
++{
++	apply_sort (user_data, COL_SUBJECT, GTK_SORT_ASCENDING, _("Subject"));
++}
++
++static void
++filter_clicked_cb (GtkToggleButton *button,
++		   gpointer user_data)
++{
++	HeaderData *hd = user_data;
++	GtkWidget *ml;
++
++	hd->unread_only = gtk_toggle_button_get_active (button);
++
++	/* Same expression as the stock "Unread Messages" filter. */
++	ml = e_mail_reader_get_message_list (hd->reader);
++	if (ml != NULL)
++		message_list_set_search (MESSAGE_LIST (ml),
++			hd->unread_only ? "(match-all (not (system-flag \"Seen\")))" : NULL);
++}
++
++GtkWidget *
++e_mail_list_header_new (EMailReader *reader)
++{
++	HeaderData *hd;
++	GtkWidget *box;
++	GtkWidget *title_box;
++	GtkWidget *tools_box;
++	GtkWidget *sort_menu;
++	GtkWidget *sort_item;
++
++	g_return_val_if_fail (E_IS_MAIL_READER (reader), NULL);
++
++	hd = g_new0 (HeaderData, 1);
++	hd->reader = g_object_ref (reader);
++
++	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
++	gtk_widget_set_name (box, "dx-list-header");
++	gtk_style_context_add_class (gtk_widget_get_style_context (box), "dx-list-header");
++	g_object_set_data_full (G_OBJECT (box), "dx-list-header-data", hd, header_data_free);
++
++	title_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++	gtk_box_pack_start (GTK_BOX (box), title_box, FALSE, FALSE, 0);
++
++	hd->title_label = gtk_label_new ("");
++	gtk_label_set_xalign (GTK_LABEL (hd->title_label), 0.0);
++	gtk_widget_set_name (hd->title_label, "dx-list-title");
++	gtk_style_context_add_class (gtk_widget_get_style_context (hd->title_label), "dx-list-title");
++	gtk_box_pack_start (GTK_BOX (title_box), hd->title_label, TRUE, TRUE, 0);
++
++	hd->count_label = gtk_label_new ("");
++	gtk_widget_set_name (hd->count_label, "dx-list-count");
++	gtk_style_context_add_class (gtk_widget_get_style_context (hd->count_label), "dx-list-count");
++	gtk_box_pack_end (GTK_BOX (title_box), hd->count_label, FALSE, FALSE, 0);
++
++	tools_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++	gtk_widget_set_name (tools_box, "dx-list-tools");
++	gtk_style_context_add_class (gtk_widget_get_style_context (tools_box), "dx-list-tools");
++	gtk_box_pack_start (GTK_BOX (box), tools_box, FALSE, FALSE, 0);
++
++	hd->refresh_button = gtk_button_new_from_icon_name ("view-refresh-symbolic", GTK_ICON_SIZE_BUTTON);
++	gtk_button_set_relief (GTK_BUTTON (hd->refresh_button), GTK_RELIEF_NONE);
++	gtk_widget_set_tooltip_text (hd->refresh_button, _("Check for new messages in this folder"));
++	g_signal_connect (hd->refresh_button, "clicked",
++		G_CALLBACK (refresh_clicked_cb), hd);
++	gtk_box_pack_start (GTK_BOX (tools_box), hd->refresh_button, FALSE, FALSE, 0);
++
++	sort_menu = gtk_menu_new ();
++	sort_item = gtk_menu_item_new_with_label (_("Date"));
++	g_signal_connect (sort_item, "activate", G_CALLBACK (sort_date_cb), hd);
++	gtk_menu_shell_append (GTK_MENU_SHELL (sort_menu), sort_item);
++	gtk_widget_show (sort_item);
++	sort_item = gtk_menu_item_new_with_label (_("Sender"));
++	g_signal_connect (sort_item, "activate", G_CALLBACK (sort_sender_cb), hd);
++	gtk_menu_shell_append (GTK_MENU_SHELL (sort_menu), sort_item);
++	gtk_widget_show (sort_item);
++	sort_item = gtk_menu_item_new_with_label (_("Subject"));
++	g_signal_connect (sort_item, "activate", G_CALLBACK (sort_subject_cb), hd);
++	gtk_menu_shell_append (GTK_MENU_SHELL (sort_menu), sort_item);
++	gtk_widget_show (sort_item);
++
++	hd->sort_button = gtk_menu_button_new ();
++	gtk_menu_button_set_popup (GTK_MENU_BUTTON (hd->sort_button), sort_menu);
++	gtk_button_set_label (GTK_BUTTON (hd->sort_button), _("Sort by: Date"));
++	gtk_button_set_relief (GTK_BUTTON (hd->sort_button), GTK_RELIEF_NONE);
++	gtk_box_pack_start (GTK_BOX (tools_box), hd->sort_button, FALSE, FALSE, 0);
++
++	hd->filter_button = gtk_toggle_button_new ();
++	gtk_button_set_image (GTK_BUTTON (hd->filter_button),
++		gtk_image_new_from_icon_name ("mail-unread-symbolic", GTK_ICON_SIZE_BUTTON));
++	gtk_button_set_relief (GTK_BUTTON (hd->filter_button), GTK_RELIEF_NONE);
++	gtk_widget_set_tooltip_text (hd->filter_button, _("Show unread messages only"));
++	g_signal_connect (hd->filter_button, "toggled",
++		G_CALLBACK (filter_clicked_cb), hd);
++	gtk_box_pack_end (GTK_BOX (tools_box), hd->filter_button, FALSE, FALSE, 0);
++
++	hd->folder_loaded_id = g_signal_connect (reader, "folder-loaded",
++		G_CALLBACK (folder_loaded_cb), hd);
++
++	{
++		GtkWidget *ml = e_mail_reader_get_message_list (reader);
++		if (ml != NULL) {
++			hd->message_list_built_id = g_signal_connect (ml, "message-list-built",
++				G_CALLBACK (message_list_built_cb), hd);
++		}
++	}
++
++	gtk_widget_show_all (box);
++
++	update_folder (hd);
++	update_count (hd);
++
++	return box;
++}
+diff --git a/src/mail/e-mail-list-header.h b/src/mail/e-mail-list-header.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4e4cd91a2c45dd912e2ee6357422514de3c01cc
+--- /dev/null
++++ b/src/mail/e-mail-list-header.h
+@@ -0,0 +1,20 @@
++/*
++ * e-mail-list-header.h
++ *
++ * SPDX-FileCopyrightText: (C) 2026
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#ifndef E_MAIL_LIST_HEADER_H
++#define E_MAIL_LIST_HEADER_H
++
++#include <gtk/gtk.h>
++#include <mail/e-mail-reader.h>
++
++G_BEGIN_DECLS
++
++GtkWidget *	e_mail_list_header_new	(EMailReader *reader);
++
++G_END_DECLS
++
++#endif /* E_MAIL_LIST_HEADER_H */

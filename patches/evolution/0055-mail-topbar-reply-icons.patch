@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 13:07:06 -0500
+Subject: [PATCH] mail: curved reply icons in the top bar
+
+Some icon themes draw mail-reply-sender as a return key. Ship two small
+symbolic curved-arrow icons under dx- names, so no theme replaces them,
+and use them for Reply and Reply to All in the top bar.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A6 (top bar)
+Patch-Name: mail-topbar-reply-icons
+---
+ data/icons/CMakeLists.txt                                   | 2 ++
+ .../hicolor_actions_scalable_dx-mail-reply-all-symbolic.svg | 6 ++++++
+ .../hicolor_actions_scalable_dx-mail-reply-symbolic.svg     | 5 +++++
+ src/modules/mail/e-mail-shell-view.c                        | 4 ++--
+ 4 files changed, 15 insertions(+), 2 deletions(-)
+ create mode 100644 data/icons/hicolor_actions_scalable_dx-mail-reply-all-symbolic.svg
+ create mode 100644 data/icons/hicolor_actions_scalable_dx-mail-reply-symbolic.svg
+
+diff --git a/data/icons/CMakeLists.txt b/data/icons/CMakeLists.txt
+index ce5554f332cef57db3f54db9b3c4f19cc7c70954..fc7144cdf3f9497f241817658c040d408fa120d9 100644
+--- a/data/icons/CMakeLists.txt
++++ b/data/icons/CMakeLists.txt
+@@ -115,6 +115,8 @@ set(private_icons
+ 	hicolor_actions_scalable_folder-saved-search-symbolic.svg
+ 	hicolor_actions_scalable_go-today-symbolic.svg
+ 	hicolor_actions_scalable_mail-archive-symbolic.svg
++	hicolor_actions_scalable_dx-mail-reply-symbolic.svg
++	hicolor_actions_scalable_dx-mail-reply-all-symbolic.svg
+ 	hicolor_actions_scalable_mail-inbox-symbolic.svg
+ 	hicolor_actions_scalable_mail-mark-junk-symbolic.svg
+ 	hicolor_actions_scalable_mail-mark-not-junk-symbolic.svg
+diff --git a/data/icons/hicolor_actions_scalable_dx-mail-reply-all-symbolic.svg b/data/icons/hicolor_actions_scalable_dx-mail-reply-all-symbolic.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..5563fc815e38b368ae697140cba706c59b758222
+--- /dev/null
++++ b/data/icons/hicolor_actions_scalable_dx-mail-reply-all-symbolic.svg
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!-- SPDX-License-Identifier: LGPL-2.1-or-later. dxbh evolution-mail: curved reply-all arrows. -->
++<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
++  <path fill="#2e3436" d="M0 6.5 4.5 2.4v2.2L2.2 6.5l2.3 1.9v2.2z"/>
++  <path fill="#2e3436" d="M3.5 6.5 8 2.4V5h1.75A4.75 4.75 0 0 1 14.5 9.75V14h-2V9.75A2.75 2.75 0 0 0 9.75 7H8v3.6z"/>
++</svg>
+diff --git a/data/icons/hicolor_actions_scalable_dx-mail-reply-symbolic.svg b/data/icons/hicolor_actions_scalable_dx-mail-reply-symbolic.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2659bf704e79821000649c96e5153d39c846380
+--- /dev/null
++++ b/data/icons/hicolor_actions_scalable_dx-mail-reply-symbolic.svg
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!-- SPDX-License-Identifier: LGPL-2.1-or-later. dxbh evolution-mail: curved reply arrow. -->
++<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
++  <path fill="#2e3436" d="M1 6.5 6.5 1.5v3.5h2.75A5.25 5.25 0 0 1 14.5 10.25V14h-2v-3.75A3.25 3.25 0 0 0 9.25 7H6.5v4.5z"/>
++</svg>
+diff --git a/src/modules/mail/e-mail-shell-view.c b/src/modules/mail/e-mail-shell-view.c
+index 6e23967a2de11a11673a89afd34a95d315471718..e69db9277e4d7aadefa4f6cfdc0c53728731b6a9 100644
+--- a/src/modules/mail/e-mail-shell-view.c
++++ b/src/modules/mail/e-mail-shell-view.c
+@@ -573,8 +573,8 @@ mail_shell_view_fill_topbar (EMailShellView *self,
+ 		{ "mail-delete", "user-trash-symbolic", NULL, N_("Delete") },
+ 		{ "dx-topbar-snooze-menu", "alarm-symbolic", "preferences-system-time-symbolic", N_("Snooze") },
+ 		{ NULL, NULL, NULL, NULL },
+-		{ "mail-reply-sender", "mail-reply-sender-symbolic", NULL, N_("Reply") },
+-		{ "mail-reply-all", "mail-reply-all-symbolic", NULL, N_("Reply to All") },
++		{ "mail-reply-sender", "dx-mail-reply-symbolic", NULL, N_("Reply") },
++		{ "mail-reply-all", "dx-mail-reply-all-symbolic", NULL, N_("Reply to All") },
+ 		{ "mail-move", "folder-move-symbolic", "folder-symbolic", N_("Move to Folder") },
+ 		{ "mail-dx-toggle-flag", "non-starred-symbolic", "starred-symbolic", N_("Flag or unflag") }
+ 	};

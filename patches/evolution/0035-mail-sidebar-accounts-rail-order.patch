@@ -1,0 +1,530 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:39:08 -0500
+Subject: [PATCH] mail, shell: sidebar shows accounts only, Inbox pill, rail
+ order and Trash
+
+In the sectioned sidebar, built-in stores (On This Computer, Search
+Folders, feeds) sort after the accounts and the tree's height stops above
+them, so MAILBOXES lists accounts only while FAVORITES can still select
+All Inboxes and Starred and folder choosers list everything. The
+FAVORITES Inbox shows an unread pill; Starred and Snoozed show counts
+when non-zero. The rail reads Mail, Search, Calendar, Contacts, Tasks,
+Trash (opens the default account's Trash), with Settings at the bottom.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (sidebar and rail match the mockups)
+Patch-Name: mail-sidebar-accounts-rail-order
+---
+ src/mail/em-folder-tree-model.c              | 34 +++++++-
+ src/mail/em-folder-tree-model.h              |  2 +
+ src/mail/em-folder-tree.c                    | 87 ++++++++++++++++++++
+ src/modules/mail/e-mail-shell-sidebar.c      | 82 +++++++++++++++---
+ src/modules/mail/e-mail-shell-sidebar.h      |  2 +
+ src/modules/mail/e-mail-shell-view-actions.c | 19 +++++
+ src/shell/e-shell-switcher.c                 | 36 +++++++-
+ src/shell/e-shell-view.c                     | 33 ++++++++
+ 8 files changed, 276 insertions(+), 19 deletions(-)
+
+diff --git a/src/mail/em-folder-tree-model.c b/src/mail/em-folder-tree-model.c
+index da8aca2b60a6899b0d781bbd556a01129dad67a7..141833416a6a39091067fa9cb644930c3c67b07b 100644
+--- a/src/mail/em-folder-tree-model.c
++++ b/src/mail/em-folder-tree-model.c
+@@ -439,10 +439,14 @@ folder_tree_model_sort (GtkTreeModel *model,
+ 		else
+ 			rv = 1;
+ 	} else if (a_is_store && b_is_store) {
+-		/* Accounts, then On This Computer, then Search Folders. */
++		/* Accounts, then built-in stores (feeds), then On This Computer,
++		 * then Search Folders. A sectioned EMFolderTree relies on the
++		 * built-in stores coming after all the accounts. */
+ 		const gchar *uid_b = CAMEL_IS_SERVICE (service_b) ? camel_service_get_uid (service_b) : NULL;
+-		gint rank_a = 2 * !g_strcmp0 (store_uid, E_MAIL_SESSION_VFOLDER_UID) + !g_strcmp0 (store_uid, E_MAIL_SESSION_LOCAL_UID);
+-		gint rank_b = 2 * !g_strcmp0 (uid_b, E_MAIL_SESSION_VFOLDER_UID) + !g_strcmp0 (uid_b, E_MAIL_SESSION_LOCAL_UID);
++		gint rank_a = 2 * !g_strcmp0 (store_uid, E_MAIL_SESSION_VFOLDER_UID) + !g_strcmp0 (store_uid, E_MAIL_SESSION_LOCAL_UID) +
++			(CAMEL_IS_SERVICE (service_a) && em_folder_tree_model_store_is_builtin (service_a));
++		gint rank_b = 2 * !g_strcmp0 (uid_b, E_MAIL_SESSION_VFOLDER_UID) + !g_strcmp0 (uid_b, E_MAIL_SESSION_LOCAL_UID) +
++			(CAMEL_IS_SERVICE (service_b) && em_folder_tree_model_store_is_builtin (service_b));
+ 
+ 		if (rank_a != rank_b)
+ 			rv = rank_a < rank_b ? -1 : 1;
+@@ -1296,6 +1300,30 @@ em_folder_tree_model_free_default (void)
+ 	em_folder_tree_manage_default (FALSE);
+ }
+ 
++/**
++ * em_folder_tree_model_store_is_builtin:
++ * @service: a #CamelService
++ *
++ * Returns: whether @service is a built-in store rather than a mail account:
++ *    On This Computer, Search Folders or a store flagged
++ *    %CAMEL_STORE_IS_BUILTIN (such as News and Blogs)
++ *
++ * Since: 3.62
++ **/
++gboolean
++em_folder_tree_model_store_is_builtin (CamelService *service)
++{
++	const gchar *uid;
++
++	g_return_val_if_fail (CAMEL_IS_SERVICE (service), FALSE);
++
++	uid = camel_service_get_uid (service);
++
++	return g_strcmp0 (uid, E_MAIL_SESSION_LOCAL_UID) == 0 ||
++		g_strcmp0 (uid, E_MAIL_SESSION_VFOLDER_UID) == 0 ||
++		(CAMEL_IS_STORE (service) && (camel_store_get_flags (CAMEL_STORE (service)) & CAMEL_STORE_IS_BUILTIN) != 0);
++}
++
+ EMailFolderTweaks *
+ em_folder_tree_model_get_folder_tweaks (EMFolderTreeModel *model)
+ {
+diff --git a/src/mail/em-folder-tree-model.h b/src/mail/em-folder-tree-model.h
+index 5e44ab4f9b574e00b4a9cd77b580aba2184bb338..bd44fa6f1b7fe148a24d71e7b9ccb7a90ed642ee 100644
+--- a/src/mail/em-folder-tree-model.h
++++ b/src/mail/em-folder-tree-model.h
+@@ -113,6 +113,8 @@ EMFolderTreeModel *
+ EMFolderTreeModel *
+ 		em_folder_tree_model_get_default (void);
+ void		em_folder_tree_model_free_default (void);
++gboolean	em_folder_tree_model_store_is_builtin
++						(CamelService *service);
+ EMailFolderTweaks *
+ 		em_folder_tree_model_get_folder_tweaks
+ 						(EMFolderTreeModel *model);
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index 9b3ae25650093534311e7525c68aa8bdf71d3cd0..91639d63dece793ef5ac9d912684279d9ab125e8 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -2064,6 +2064,88 @@ exit:
+ 	g_clear_object (&store);
+ }
+ 
++/* Sectioned, the side bar lists only mail accounts under MAILBOXES. The
++ * built-in stores (On This Computer, Search Folders, News and Blogs) sort
++ * after the accounts (em-folder-tree-model.c), so the tree asks for no
++ * more height than ends above the first of them. Their rows stay in the
++ * shared model and stay selectable, which the side bar's FAVORITES rows
++ * need for All Inboxes and Starred; folder choosers keep listing them.
++ * Returns the height in tree coordinates, or -1 to show every row. */
++static gint
++folder_tree_get_sectioned_height (EMFolderTree *self)
++{
++	GtkTreeView *tree_view = GTK_TREE_VIEW (self);
++	GtkTreeModel *model = gtk_tree_view_get_model (tree_view);
++	GtkTreeIter iter;
++	gboolean valid;
++	gint height = -1;
++
++	if (!self->priv->sectioned || !model ||
++	    GTK_IS_SCROLLED_WINDOW (gtk_widget_get_parent (GTK_WIDGET (self))))
++		return -1;
++
++	for (valid = gtk_tree_model_get_iter_first (model, &iter);
++	     valid && height < 0;
++	     valid = gtk_tree_model_iter_next (model, &iter)) {
++		CamelService *service = NULL;
++
++		gtk_tree_model_get (model, &iter, COL_OBJECT_CAMEL_STORE, &service, -1);
++
++		if (CAMEL_IS_SERVICE (service) && em_folder_tree_model_store_is_builtin (service)) {
++			GtkTreePath *path = gtk_tree_model_get_path (model, &iter);
++			GdkRectangle rect;
++
++			gtk_tree_view_get_background_area (tree_view, path, NULL, &rect);
++			gtk_tree_view_convert_bin_window_to_tree_coords (tree_view, 0, rect.y, NULL, &height);
++			gtk_tree_path_free (path);
++		}
++
++		g_clear_object (&service);
++	}
++
++	return height;
++}
++
++static void
++folder_tree_get_preferred_height (GtkWidget *widget,
++				  gint *minimum_height,
++				  gint *natural_height)
++{
++	gint height;
++
++	GTK_WIDGET_CLASS (em_folder_tree_parent_class)->get_preferred_height (widget, minimum_height, natural_height);
++
++	height = folder_tree_get_sectioned_height (EM_FOLDER_TREE (widget));
++	if (height >= 0) {
++		*minimum_height = MIN (*minimum_height, height);
++		*natural_height = MIN (*natural_height, height);
++	}
++}
++
++/* The rows below the clipped height must never scroll into view, as when
++ * a hidden folder gets selected or the cursor moves onto it. */
++static void
++folder_tree_vadjustment_value_changed_cb (GtkAdjustment *adjustment,
++					  EMFolderTree *self)
++{
++	if (gtk_adjustment_get_value (adjustment) != 0.0 &&
++	    folder_tree_get_sectioned_height (self) >= 0)
++		gtk_adjustment_set_value (adjustment, 0.0);
++}
++
++static void
++folder_tree_notify_vadjustment_cb (GObject *object,
++				   GParamSpec *param,
++				   gpointer user_data)
++{
++	GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment (GTK_SCROLLABLE (object));
++
++	if (adjustment && !g_signal_handler_find (adjustment, G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA,
++		0, 0, NULL, folder_tree_vadjustment_value_changed_cb, object))
++		g_signal_connect_object (adjustment, "value-changed",
++			G_CALLBACK (folder_tree_vadjustment_value_changed_cb), object, 0);
++}
++
+ static void
+ em_folder_tree_class_init (EMFolderTreeClass *class)
+ {
+@@ -2083,6 +2165,7 @@ em_folder_tree_class_init (EMFolderTreeClass *class)
+ 	widget_class->key_press_event = folder_tree_key_press_event;
+ 	widget_class->popup_menu = folder_tree_popup_menu;
+ 	widget_class->style_updated = folder_tree_style_updated;
++	widget_class->get_preferred_height = folder_tree_get_preferred_height;
+ 
+ 	tree_view_class = GTK_TREE_VIEW_CLASS (class);
+ 	tree_view_class->row_activated = folder_tree_row_activated;
+@@ -2243,6 +2326,10 @@ em_folder_tree_init (EMFolderTree *folder_tree)
+ 	/* FIXME Gross hack. */
+ 	gtk_widget_set_can_focus (GTK_WIDGET (folder_tree), TRUE);
+ 
++	g_signal_connect (folder_tree, "notify::vadjustment",
++		G_CALLBACK (folder_tree_notify_vadjustment_cb), NULL);
++	folder_tree_notify_vadjustment_cb (G_OBJECT (folder_tree), NULL, NULL);
++
+ 	a11y = gtk_widget_get_accessible (GTK_WIDGET (folder_tree));
+ 	atk_object_set_name (a11y, _("Mail Folder Tree"));
+ }
+diff --git a/src/modules/mail/e-mail-shell-sidebar.c b/src/modules/mail/e-mail-shell-sidebar.c
+index 6426ebf9416490d38dba2dc9bc2ec807dcfc3866..36e31b1b0d43a00d4daf2984c0ab0768a5f80595 100644
+--- a/src/modules/mail/e-mail-shell-sidebar.c
++++ b/src/modules/mail/e-mail-shell-sidebar.c
+@@ -28,8 +28,8 @@ static const struct {
+ 	gboolean show_count;
+ } slot_info[N_SLOTS] = {
+ 	{ N_("Inbox"), "mail-unread-symbolic", CAMEL_FOLDER_TYPE_INBOX, TRUE },
+-	{ N_("Starred"), "starred-symbolic", 0, FALSE },
+-	{ N_("Snoozed"), "alarm-symbolic", 0, FALSE },
++	{ N_("Starred"), "starred-symbolic", 0, TRUE },
++	{ N_("Snoozed"), "alarm-symbolic", 0, TRUE },
+ 	{ N_("Sent"), "mail-send-symbolic", CAMEL_FOLDER_TYPE_SENT, FALSE },
+ 	{ N_("Junk"), "mail-mark-junk-symbolic", CAMEL_FOLDER_TYPE_JUNK, TRUE },
+ 	{ N_("Trash"), "user-trash-symbolic", CAMEL_FOLDER_TYPE_TRASH, TRUE },
+@@ -54,6 +54,7 @@ struct _EMailShellSidebarPrivate {
+ 	GtkWidget *slot_counts[N_SLOTS];
+ 	CamelStore *slot_stores[N_SLOTS];
+ 	gchar *slot_names[N_SLOTS];
++	guint inbox_unread;	/* of all Inbox folders, for All Inboxes */
+ 	guint sections_timeout_id;
+ };
+ 
+@@ -287,6 +288,23 @@ mail_shell_sidebar_collect_uri_cb (const gchar *uri,
+ 	return TRUE;
+ }
+ 
++static guint
++mail_shell_sidebar_get_unread (CamelStore *store,
++			       const gchar *folder_name)
++{
++	EMFolderTreeModel *model = em_folder_tree_model_get_default ();
++	GtkTreeRowReference *reference = em_folder_tree_model_get_row_reference (model, store, folder_name);
++	GtkTreePath *path = reference ? gtk_tree_row_reference_get_path (reference) : NULL;
++	GtkTreeIter iter;
++	guint unread = 0;
++
++	if (path && gtk_tree_model_get_iter (GTK_TREE_MODEL (model), &iter, path))
++		gtk_tree_model_get (GTK_TREE_MODEL (model), &iter, COL_UINT_UNREAD, &unread, -1);
++	gtk_tree_path_free (path);
++
++	return unread;
++}
++
+ /* Points @slot at an existing folder, unless it is set already. */
+ static void
+ mail_shell_sidebar_set_slot (EMailShellSidebar *self,
+@@ -342,14 +360,19 @@ mail_shell_sidebar_resolve_slots (EMailShellSidebar *self)
+ 	mail_folder_cache_foreach_remote_folder_uri (cache, mail_shell_sidebar_collect_uri_cb, uris);
+ 	mail_folder_cache_foreach_local_folder_uri (cache, mail_shell_sidebar_collect_uri_cb, uris);
+ 
++	/* FAVORITES Inbox counts every Inbox, as All Inboxes holds them. */
++	self->priv->inbox_unread = 0;
++
+ 	for (ii = 0; ii < uris->len; ii++) {
+ 		CamelFolderInfoFlags flags = 0;
+ 		CamelStore *ustore = NULL;
+ 
+-		if (g_str_has_prefix (uris->pdata[ii], prefix) &&
+-		    e_mail_folder_uri_parse (CAMEL_SESSION (session), uris->pdata[ii], &ustore, &name, NULL) &&
++		if (e_mail_folder_uri_parse (CAMEL_SESSION (session), uris->pdata[ii], &ustore, &name, NULL) &&
+ 		    mail_folder_cache_get_folder_info_flags (cache, ustore, name, &flags)) {
+-			for (jj = 0; jj < N_SLOTS; jj++) {
++			if ((flags & CAMEL_FOLDER_TYPE_MASK) == CAMEL_FOLDER_TYPE_INBOX && ustore != vstore)
++				self->priv->inbox_unread += mail_shell_sidebar_get_unread (ustore, name);
++
++			for (jj = 0; jj < N_SLOTS && g_str_has_prefix (uris->pdata[ii], prefix); jj++) {
+ 				if (slot_info[jj].folder_type && (flags & CAMEL_FOLDER_TYPE_MASK) == slot_info[jj].folder_type)
+ 					mail_shell_sidebar_set_slot (self, jj, ustore, name);
+ 			}
+@@ -386,7 +409,6 @@ static gboolean
+ mail_shell_sidebar_sections_timeout_cb (gpointer user_data)
+ {
+ 	EMailShellSidebar *self = user_data;
+-	EMFolderTreeModel *model = em_folder_tree_model_get_default ();
+ 	gboolean sectioned, any[2] = { FALSE, FALSE };
+ 	gint ii;
+ 
+@@ -400,16 +422,15 @@ mail_shell_sidebar_sections_timeout_cb (gpointer user_data)
+ 
+ 	for (ii = 0; ii < N_SLOTS; ii++) {
+ 		gboolean visible = sectioned && self->priv->slot_names[ii];
+-		GtkTreeRowReference *reference = visible && slot_info[ii].show_count ? em_folder_tree_model_get_row_reference (
+-			model, self->priv->slot_stores[ii], self->priv->slot_names[ii]) : NULL;
+-		GtkTreePath *path = reference ? gtk_tree_row_reference_get_path (reference) : NULL;
+-		GtkTreeIter iter;
+ 		guint unread = 0;
+ 		gchar text[16];
+ 
+-		if (path && gtk_tree_model_get_iter (GTK_TREE_MODEL (model), &iter, path))
+-			gtk_tree_model_get (GTK_TREE_MODEL (model), &iter, COL_UINT_UNREAD, &unread, -1);
+-		gtk_tree_path_free (path);
++		if (visible && slot_info[ii].show_count)
++			unread = mail_shell_sidebar_get_unread (self->priv->slot_stores[ii], self->priv->slot_names[ii]);
++
++		/* A search folder's own count stays 0 until it is opened. */
++		if (ii == SLOT_INBOX && visible && CAMEL_IS_VEE_STORE (self->priv->slot_stores[ii]))
++			unread = MAX (unread, self->priv->inbox_unread);
+ 
+ 		g_snprintf (text, sizeof (text), "%u", unread);
+ 		gtk_label_set_text (GTK_LABEL (self->priv->slot_counts[ii]), text);
+@@ -1003,3 +1024,38 @@ e_mail_shell_sidebar_get_folder_tree (EMailShellSidebar *mail_shell_sidebar)
+ 
+ 	return EM_FOLDER_TREE (mail_shell_sidebar->priv->folder_tree);
+ }
++
++/**
++ * e_mail_shell_sidebar_select_trash:
++ * @mail_shell_sidebar: an #EMailShellSidebar
++ *
++ * Selects the default account's Trash folder, or its virtual Trash, as the
++ * side bar's OTHER Trash row does. Used by the rail's Trash button.
++ *
++ * Returns: whether a Trash folder was found
++ *
++ * Since: 3.62
++ **/
++gboolean
++e_mail_shell_sidebar_select_trash (EMailShellSidebar *mail_shell_sidebar)
++{
++	EMailShellSidebar *self = mail_shell_sidebar;
++	gchar *uri;
++
++	g_return_val_if_fail (E_IS_MAIL_SHELL_SIDEBAR (mail_shell_sidebar), FALSE);
++
++	if (!self->priv->folder_tree)
++		return FALSE;
++
++	if (!self->priv->slot_names[SLOT_TRASH])
++		mail_shell_sidebar_resolve_slots (self);
++
++	if (!self->priv->slot_names[SLOT_TRASH])
++		return FALSE;
++
++	uri = e_mail_folder_uri_build (self->priv->slot_stores[SLOT_TRASH], self->priv->slot_names[SLOT_TRASH]);
++	em_folder_tree_set_selected (EM_FOLDER_TREE (self->priv->folder_tree), uri, FALSE);
++	g_free (uri);
++
++	return TRUE;
++}
+diff --git a/src/modules/mail/e-mail-shell-sidebar.h b/src/modules/mail/e-mail-shell-sidebar.h
+index cf4601e137a44b7ea47fbf9ba3343a880883327d..4a69b7825d0bad19afe15ca841fac6422546ea16 100644
+--- a/src/modules/mail/e-mail-shell-sidebar.h
++++ b/src/modules/mail/e-mail-shell-sidebar.h
+@@ -51,6 +51,8 @@ GtkWidget *	e_mail_shell_sidebar_new
+ 					(EShellView *shell_view);
+ EMFolderTree *	e_mail_shell_sidebar_get_folder_tree
+ 					(EMailShellSidebar *mail_shell_sidebar);
++gboolean	e_mail_shell_sidebar_select_trash
++					(EMailShellSidebar *mail_shell_sidebar);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/modules/mail/e-mail-shell-view-actions.c b/src/modules/mail/e-mail-shell-view-actions.c
+index 346de2ef3264343d97007d2aa380085c09cc0a1a..0b02a37417b7f1ade175720f5a317dff26430521 100644
+--- a/src/modules/mail/e-mail-shell-view-actions.c
++++ b/src/modules/mail/e-mail-shell-view-actions.c
+@@ -476,6 +476,18 @@ action_mail_folder_edit_sort_order_cb (EUIAction *action,
+ 	g_free (selected_uri);
+ }
+ 
++/* The rail's Trash button (e-shell-view.c) switches here, then runs this. */
++static void
++action_mail_go_trash_cb (EUIAction *action,
++			 GVariant *parameter,
++			 gpointer user_data)
++{
++	EMailShellView *mail_shell_view = user_data;
++
++	if (mail_shell_view->priv->mail_shell_sidebar)
++		e_mail_shell_sidebar_select_trash (mail_shell_view->priv->mail_shell_sidebar);
++}
++
+ static void
+ action_mail_folder_expunge_cb (EUIAction *action,
+ 			       GVariant *parameter,
+@@ -1667,6 +1679,13 @@ e_mail_shell_view_actions_init (EMailShellView *mail_shell_view)
+ 		  N_("Permanently remove all deleted messages from this folder"),
+ 		  action_mail_folder_expunge_cb, NULL, NULL, NULL },
+ 
++		{ "mail-go-trash",
++		  "user-trash-symbolic",
++		  N_("_Trash"),
++		  NULL,
++		  N_("Show the Trash folder"),
++		  action_mail_go_trash_cb, NULL, NULL, NULL },
++
+ 		{ "mail-folder-mark-all-as-read",
+ 		  "mail-mark-read",
+ 		  N_("Mar_k All Messages as Read"),
+diff --git a/src/shell/e-shell-switcher.c b/src/shell/e-shell-switcher.c
+index d435010b83392957db7ac6e5f9326cb10ddf6837..edb82a45721e822b29462b889dc01973d2957724 100644
+--- a/src/shell/e-shell-switcher.c
++++ b/src/shell/e-shell-switcher.c
+@@ -26,6 +26,8 @@
+ /* Buttons added by e_shell_switcher_add_rail_action() */
+ #define RAIL_ITEM_KEY "e-shell-switcher-rail-item"
+ #define RAIL_PINNED_KEY "e-shell-switcher-rail-pinned"
++/* 1 + the view's place in shell_switcher_view_rank() */
++#define VIEW_RANK_KEY "e-shell-switcher-view-rank"
+ 
+ struct _EShellSwitcherPrivate {
+ 	GList *proxies;
+@@ -62,6 +64,22 @@ G_DEFINE_TYPE_WITH_CODE (EShellSwitcher, e_shell_switcher, GTK_TYPE_BIN,
+ 	G_IMPLEMENT_INTERFACE (E_TYPE_EXTENSIBLE, NULL)
+ 	G_IMPLEMENT_INTERFACE (GTK_TYPE_TOOL_SHELL, shell_switcher_tool_shell_iface_init))
+ 
++/* View buttons go Mail, Calendar, Contacts, Tasks, Memos, as in the
++ * mockups; other views keep the backends' order after them. */
++static gint
++shell_switcher_view_rank (const gchar *view_name)
++{
++	const gchar *order[] = { "mail", "calendar", "addressbook", "task", "memo" };
++	gint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (order); ii++) {
++		if (view_name && g_str_has_prefix (view_name, order[ii]))
++			return ii;
++	}
++
++	return G_N_ELEMENTS (order);
++}
++
+ static gboolean
+ shell_switcher_is_rail_item (gpointer widget)
+ {
+@@ -853,8 +871,9 @@ e_shell_switcher_add_action (EShellSwitcher *switcher,
+ 	GSettings *settings;
+ 	GVariant *target;
+ 	const gchar *view_name;
++	GList *link;
+ 	gchar **strv;
+-	gint ii;
++	gint ii, rank;
+ 	gboolean skip = FALSE;
+ 
+ 	g_return_if_fail (E_IS_SHELL_SWITCHER (switcher));
+@@ -872,6 +891,8 @@ e_shell_switcher_add_action (EShellSwitcher *switcher,
+ 		skip = g_strcmp0 (view_name, strv[ii]) == 0;
+ 	}
+ 
++	rank = shell_switcher_view_rank (view_name);
++
+ 	g_clear_pointer (&target, g_variant_unref);
+ 	g_strfreev (strv);
+ 
+@@ -910,8 +931,17 @@ e_shell_switcher_add_action (EShellSwitcher *switcher,
+ 
+ 	gtk_widget_set_visible (widget, switcher->priv->toolbar_visible);
+ 
+-	switcher->priv->proxies = g_list_append (
+-		switcher->priv->proxies, widget);
++	/* Before the first view button of a later rank. */
++	g_object_set_data (G_OBJECT (widget), VIEW_RANK_KEY, GINT_TO_POINTER (rank + 1));
++	for (link = switcher->priv->proxies; link; link = g_list_next (link)) {
++		gint link_rank = GPOINTER_TO_INT (g_object_get_data (link->data, VIEW_RANK_KEY));
++
++		if (link_rank > rank + 1)
++			break;
++	}
++
++	switcher->priv->proxies = g_list_insert_before (
++		switcher->priv->proxies, link, widget);
+ 
+ 	gtk_widget_set_parent (widget, GTK_WIDGET (switcher));
+ 	gtk_widget_queue_resize (GTK_WIDGET (switcher));
+diff --git a/src/shell/e-shell-view.c b/src/shell/e-shell-view.c
+index 4c04603c05af2abcdee18c894bf06d0cd2c7e28e..a22947d098201d16901cf3c3686534f1adf3dbed 100644
+--- a/src/shell/e-shell-view.c
++++ b/src/shell/e-shell-view.c
+@@ -806,6 +806,26 @@ search_options_selection_cancel_cb (GtkMenuShell *menu,
+ 	e_shell_searchbar_set_block_focus_out (search_bar, FALSE);
+ }
+ 
++/* The rail's Trash button: Mail, showing the default account's Trash
++ * (the mail view's "mail-go-trash" action). */
++static void
++action_show_mail_trash_cb (EUIAction *action,
++			   GVariant *parameter,
++			   gpointer user_data)
++{
++	EShellView *self = user_data;
++	EShellWindow *shell_window = e_shell_view_get_shell_window (self);
++	EShellView *mail_view;
++	EUIAction *trash_action;
++
++	e_shell_window_set_active_view (shell_window, "mail");
++
++	mail_view = e_shell_window_get_shell_view (shell_window, "mail");
++	trash_action = mail_view ? e_ui_manager_get_action (e_shell_view_get_ui_manager (mail_view), "mail-go-trash") : NULL;
++	if (trash_action)
++		g_action_activate (G_ACTION (trash_action), NULL);
++}
++
+ static void
+ action_search_options_cb (EUIAction *action,
+ 			  GVariant *parameter,
+@@ -1100,6 +1120,13 @@ shell_view_init_ui_data (EShellView *self)
+ 		  N_("Show the search bar"),
+ 		  NULL, NULL, "false", NULL },
+ 
++		{ "show-mail-trash",
++		  "user-trash-symbolic",
++		  N_("_Trash"),
++		  NULL,
++		  N_("Show the Trash folder"),
++		  action_show_mail_trash_cb, NULL, NULL, NULL },
++
+ 		{ "show-menubar",
+ 		  NULL,
+ 		  N_("Show _Menu Bar"),
+@@ -2361,6 +2388,12 @@ shell_view_constructed (GObject *object)
+ 		e_shell_switcher_add_rail_action (E_SHELL_SWITCHER (shell_view->priv->switcher),
+ 			action, "emblem-system-symbolic", "dx-rail-settings", -1, TRUE);
+ 
++	/* Trash after the view buttons, as in the mockups. */
++	action = e_ui_manager_get_action (shell_view->priv->ui_manager, "show-mail-trash");
++	if (action && e_shell_get_backend_by_name (shell, "mail"))
++		e_shell_switcher_add_rail_action (E_SHELL_SWITCHER (shell_view->priv->switcher),
++			action, "user-trash-symbolic", "dx-rail-trash", -1, FALSE);
++
+ 	shell_view_update_view_menu (shell_view);
+ 	shell_view_update_search_menu (shell_view);
+ 

@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:35:20 -0500
+Subject: [PATCH] message-list: an extra filter ANDed with the search
+
+message_list_set_extra_filter() keeps an inner Camel expression that every
+regen ANDs with the current search, so a view filter (the inbox category
+tabs, the unread toggle) combines with what the user typed instead of
+replacing it. Setting it also updates a regen that has not started yet and
+resets paging.
+
+Upstream-Status: Inappropriate [feature for this distribution]
+Covers: DESIGN.md A4 (category tabs)
+Patch-Name: message-list-extra-filter
+---
+ src/mail/message-list.c | 58 +++++++++++++++++++++++++++++++++++++++++
+ src/mail/message-list.h |  4 +++
+ 2 files changed, 62 insertions(+)
+
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index adfdeb01c0c035385496ffb79577a5c93fbd6783..96a53492cd6216148b3e8d230e40d138719d12d5 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -17,6 +17,7 @@
+ #include <glib/gi18n.h>
+ #include <glib/gstdio.h>
+ 
++#include "e-mail-categories.h"
+ #include "e-mail-label-list-store.h"
+ #include "e-mail-notes.h"
+ #include "e-mail-ui-session.h"
+@@ -139,6 +140,8 @@ struct _MessageListPrivate {
+ 	gboolean paging_keep_scroll; /* next regen loads a page */
+ 	gchar *paging_select_uid; /* last UID a regen was run for */
+ 	GtkAdjustment *vadjustment;
++
++	gchar *extra_filter; /* ANDed with the search (category tab, unread only) */
+ };
+ 
+ /* XXX Plain GNode suffers from O(N) tail insertions, and that won't
+@@ -155,6 +158,7 @@ struct _RegenData {
+ 	ETableHeader *full_header;
+ 
+ 	gchar *search;
++	gchar *extra_filter;
+ 
+ 	gboolean group_by_threads;
+ 	gboolean thread_subject;
+@@ -505,6 +509,8 @@ regen_data_new (MessageList *message_list,
+ 	if (message_list->just_set_folder)
+ 		regen_data->select_uid = g_strdup (message_list->cursor_uid);
+ 
++	regen_data->extra_filter = g_strdup (message_list->priv->extra_filter);
++
+ 	g_mutex_init (&regen_data->select_lock);
+ 
+ 	session = message_list_get_session (message_list);
+@@ -525,6 +531,7 @@ regen_data_free (RegenData *regen_data)
+ 	g_clear_object (&regen_data->full_header);
+ 
+ 	g_clear_pointer (&regen_data->search, g_free);
++	g_clear_pointer (&regen_data->extra_filter, g_free);
+ 	g_clear_object (&regen_data->thread_tree);
+ 
+ 	if (regen_data->summary != NULL) {
+@@ -3729,6 +3736,7 @@ message_list_finalize (GObject *object)
+ 	g_free (message_list->frozen_search);
+ 	g_free (message_list->cursor_uid);
+ 	g_free (message_list->priv->paging_select_uid);
++	g_free (message_list->priv->extra_filter);
+ 	g_strfreev (message_list->priv->re_prefixes);
+ 	g_strfreev (message_list->priv->re_separators);
+ 
+@@ -6517,6 +6525,40 @@ message_list_set_search (MessageList *message_list,
+ 	}
+ }
+ 
++/**
++ * message_list_set_extra_filter:
++ * @message_list: a #MessageList
++ * @expr: (nullable): a search expression without "match-all", or %NULL
++ *
++ * Sets an expression ANDed with the search on every regen, so a
++ * category tab or the unread-only toggle survives the user's searches.
++ * Declared in e-mail-categories.h.
++ **/
++void
++message_list_set_extra_filter (MessageList *message_list,
++			       const gchar *expr)
++{
++	g_return_if_fail (IS_MESSAGE_LIST (message_list));
++
++	if (expr != NULL && *expr == '\0')
++		expr = NULL;
++
++	if (g_strcmp0 (expr, message_list->priv->extra_filter) == 0)
++		return;
++
++	g_free (message_list->priv->extra_filter);
++	message_list->priv->extra_filter = g_strdup (expr);
++
++	/* A new filter starts over with the first page. */
++	message_list->priv->page_limit = message_list->priv->page_size;
++	message_list->priv->paging_keep_scroll = FALSE;
++
++	if (message_list->frozen == 0)
++		mail_regen_list (message_list, NULL, NULL);
++	else
++		message_list->priv->thaw_needs_regen = TRUE;
++}
++
+ static void
+ message_list_regen_tweak_search_results (MessageList *message_list,
+                                          GPtrArray *search_results,
+@@ -6758,6 +6800,17 @@ message_list_regen_thread (GTask *task,
+ 		g_string_append_c (expr, ')');
+ 	}
+ 
++	/* The extra filter is a plain per-message expression; AND it at the
++	 * top, where a "match-threads" search may also stand. */
++	if (regen_data->extra_filter != NULL && *regen_data->extra_filter) {
++		if (expr->len == 0) {
++			g_string_printf (expr, "(match-all %s)", regen_data->extra_filter);
++		} else {
++			g_string_prepend (expr, "(and ");
++			g_string_append_printf (expr, " (match-all %s))", regen_data->extra_filter);
++		}
++	}
++
+ 	/* Execute the search. */
+ 
+ 	if (expr->len == 0) {
+@@ -7613,6 +7666,11 @@ mail_regen_list (MessageList *message_list,
+ 			old_regen_data->search = g_strdup (search);
+ 		}
+ 
++		if (g_strcmp0 (message_list->priv->extra_filter, old_regen_data->extra_filter) != 0) {
++			g_free (old_regen_data->extra_filter);
++			old_regen_data->extra_filter = g_strdup (message_list->priv->extra_filter);
++		}
++
+ 		/* Only turn off the folder_changed flag, do not turn it on, because otherwise
+ 		   the view may not scroll to the cursor position, due to claiming that
+ 		   the regen was done for folder-changed signal, while the initial regen
+diff --git a/src/mail/message-list.h b/src/mail/message-list.h
+index 119b2ed4e98333f4f082bea78a5bc7d11a113a78..80a86342f154b9d3d2e68c6fe33d0d878c67ed0b 100644
+--- a/src/mail/message-list.h
++++ b/src/mail/message-list.h
+@@ -224,6 +224,10 @@ void		message_list_set_threaded_expand_all
+ 						(MessageList *message_list);
+ void		message_list_set_threaded_collapse_all
+ 						(MessageList *message_list);
++/* An inner expression (no match-all) ANDed with the search on every
++ * regen, e.g. a category filter; NULL clears it. */
++void		message_list_set_extra_filter	(MessageList *message_list,
++						 const gchar *expr);
+ void		message_list_set_search		(MessageList *message_list,
+ 						 const gchar *search);
+ void		message_list_save_state		(MessageList *message_list);

@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:28:02 -0500
+Subject: [PATCH] shell: fold the side bar into the rail
+
+With the icon rail on, hiding the side bar keeps the rail: only the side
+bar folds away and the pane follows the rail's width, without writing it
+into the saved side bar width. Clicking the current view's rail button
+brings the side bar back. Without the rail, the switcher hides as before.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (sidebar collapse)
+Patch-Name: shell-fold-sidebar-into-rail
+---
+ src/shell/e-shell-switcher.c | 29 ++++++++++++++++++++
+ src/shell/e-shell-view.c     | 53 ++++++++++++++++++++++++++++++++----
+ 2 files changed, 77 insertions(+), 5 deletions(-)
+
+diff --git a/src/shell/e-shell-switcher.c b/src/shell/e-shell-switcher.c
+index 5bdb406a5a9a65d45c4dc369fd196561aedc9c08..d435010b83392957db7ac6e5f9326cb10ddf6837 100644
+--- a/src/shell/e-shell-switcher.c
++++ b/src/shell/e-shell-switcher.c
+@@ -17,6 +17,8 @@
+ #include <e-util/e-util.h>
+ 
+ #include "e-shell-switcher.h"
++#include "e-shell-window.h"
++#include "e-shell-view.h"
+ 
+ #define H_PADDING 6
+ #define V_PADDING 6
+@@ -283,6 +285,31 @@ shell_switcher_toolbar_style_changed_cb (EShellSwitcher *switcher)
+ 	}
+ }
+ 
++/* Clicking the current view's rail button brings back a folded side bar. */
++static void
++shell_switcher_item_clicked_cb (GtkToolButton *item,
++				EUIAction *switch_action)
++{
++	GtkWidget *toplevel = gtk_widget_get_toplevel (GTK_WIDGET (item));
++	GVariant *target;
++	const gchar *name;
++
++	if (!E_IS_SHELL_WINDOW (toplevel))
++		return;
++
++	target = e_ui_action_ref_target (switch_action);
++	name = target ? g_variant_get_string (target, NULL) : NULL;
++
++	if (name && g_strcmp0 (name, e_shell_window_get_active_view (E_SHELL_WINDOW (toplevel))) == 0) {
++		EShellView *view = e_shell_window_get_shell_view (E_SHELL_WINDOW (toplevel), name);
++
++		if (view && !e_shell_view_get_sidebar_visible (view))
++			e_shell_view_set_sidebar_visible (view, TRUE);
++	}
++
++	g_clear_pointer (&target, g_variant_unref);
++}
++
+ static void
+ shell_switcher_set_property (GObject *object,
+                              guint property_id,
+@@ -870,6 +897,8 @@ e_shell_switcher_add_action (EShellSwitcher *switcher,
+ 	gtk_widget_show (widget);
+ 
+ 	e_ui_action_util_assign_to_widget (switch_action, widget);
++	g_signal_connect_object (widget, "clicked",
++		G_CALLBACK (shell_switcher_item_clicked_cb), switch_action, 0);
+ 
+ 	button = tool_item_get_button (widget);
+ 	if (button != NULL) {
+diff --git a/src/shell/e-shell-view.c b/src/shell/e-shell-view.c
+index d3f00fbc1afa6118481567403e98126e30b25c42..4c04603c05af2abcdee18c894bf06d0cd2c7e28e 100644
+--- a/src/shell/e-shell-view.c
++++ b/src/shell/e-shell-view.c
+@@ -42,6 +42,8 @@ struct _EShellViewPrivate {
+ 	EMenuBar *menu_bar;
+ 	GtkWidget *menu_button; /* owned by menu_bar */
+ 	GtkWidget *switcher;
++	GtkWidget *paned;
++	GBinding *sidebar_width_binding;
+ 	GtkWidget *tooltip_label;
+ 	GtkWidget *status;
+ 
+@@ -2161,6 +2163,44 @@ shell_view_finalize (GObject *object)
+ 	G_OBJECT_CLASS (e_shell_view_parent_class)->finalize (object);
+ }
+ 
++/* Without the rail, hiding the side bar hides the whole switcher, as
++ * upstream. With the rail, the rail stays and only the side bar folds
++ * away (the sidebar's "›" button); the pane then follows the rail's width
++ * without writing it into the saved side bar width. Clicking the current
++ * view's rail button brings the side bar back (e-shell-switcher.c). */
++static void
++shell_view_sidebar_visible_cb (EShellView *self)
++{
++	gboolean visible = e_shell_view_get_sidebar_visible (self);
++
++	if (!self->priv->switcher || !self->priv->shell_sidebar || !self->priv->paned)
++		return;
++
++	if (!e_shell_switcher_get_rail (E_SHELL_SWITCHER (self->priv->switcher))) {
++		gtk_widget_set_visible (self->priv->shell_sidebar, TRUE);
++		gtk_widget_set_visible (self->priv->switcher, visible);
++		visible = TRUE; /* the pane keeps the saved width */
++	} else {
++		gtk_widget_set_visible (self->priv->switcher, TRUE);
++		gtk_widget_set_visible (self->priv->shell_sidebar, visible);
++	}
++
++	if (visible && !self->priv->sidebar_width_binding) {
++		self->priv->sidebar_width_binding = e_binding_bind_property (
++			self, "sidebar-width",
++			self->priv->paned, "position",
++			G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
++	} else if (!visible && self->priv->sidebar_width_binding) {
++		gint rail_width = 0;
++
++		g_binding_unbind (self->priv->sidebar_width_binding);
++		self->priv->sidebar_width_binding = NULL;
++
++		gtk_widget_get_preferred_width (self->priv->switcher, &rail_width, NULL);
++		gtk_paned_set_position (GTK_PANED (self->priv->paned), rail_width);
++	}
++}
++
+ static void
+ shell_view_constructed (GObject *object)
+ {
+@@ -2271,7 +2311,9 @@ shell_view_constructed (GObject *object)
+ 
+ 	paned = GTK_PANED (widget);
+ 
+-	e_binding_bind_property (shell_view, "sidebar-width",
++	shell_view->priv->paned = widget;
++	shell_view->priv->sidebar_width_binding = e_binding_bind_property (
++		shell_view, "sidebar-width",
+ 		paned, "position",
+ 		G_BINDING_SYNC_CREATE | G_BINDING_BIDIRECTIONAL);
+ 
+@@ -2282,10 +2324,10 @@ shell_view_constructed (GObject *object)
+ 	widget = e_shell_switcher_new ();
+ 	shell_view->priv->switcher = g_object_ref_sink (widget);
+ 
+-	e_binding_bind_property (
+-		shell_view, "sidebar-visible",
+-		shell_view->priv->switcher, "visible",
+-		G_BINDING_SYNC_CREATE);
++	g_signal_connect (shell_view, "notify::sidebar-visible",
++		G_CALLBACK (shell_view_sidebar_visible_cb), NULL);
++	g_signal_connect_swapped (shell_view->priv->switcher, "notify::rail",
++		G_CALLBACK (shell_view_sidebar_visible_cb), shell_view);
+ 
+ 	e_binding_bind_property (
+ 		shell_view, "switcher-visible",
+@@ -2293,6 +2335,7 @@ shell_view_constructed (GObject *object)
+ 		G_BINDING_SYNC_CREATE);
+ 
+ 	gtk_container_add (GTK_CONTAINER (shell_view->priv->switcher), shell_view->priv->shell_sidebar);
++	shell_view_sidebar_visible_cb (shell_view);
+ 
+ 	g_object_set (shell_view->priv->shell_content,
+ 		"hexpand", TRUE,

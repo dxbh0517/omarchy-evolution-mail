@@ -27,13 +27,15 @@ sign-off.
 
 | Theme | Kind | Character | View | Text | Accent |
 |---|---|---|---|---|---|
-| `daylight` | light | Default light. Neutral white panes, cool grey sidebar. | `#ffffff` | `#1d1d1f` | `#0068d6` |
-| `nightfall` | dark | Default dark. Layered charcoal, deep blue accent. | `#1c1c1e` | `#f5f5f7` | `#2a72e0` |
-| `graphite` | dark | Low-chroma, high-contrast near-black; silver accent. | `#111111` | `#ffffff` | `#d9d9d9` |
-| `sandstone` | light | Warm paper; cream panes, terracotta accent. | `#fffcf6` | `#2b2621` | `#a14b1d` |
+| `daylight` | light | Clear Day. Cool greys, system blue. | `#ffffff` | `#1d1d1f` | `#0068d6` |
+| `nightfall` | dark | Night Desk. Layered charcoal, soft blue. | `#18181b` | `#f5f5f7` | `#2a72e0` |
+| `harbor` | light | Mist blue-grey, teal accent. | `#fbfcfd` | `#15252b` | `#0f7a72` |
+| `ink-bone` | light | Warm paper, ink charcoal, amber unread. | `#faf8f5` | `#1f1b16` | `#2f3b48` |
+| `signal` | dark | Near-black graphite, silver chrome, amber unread. | `#171717` | `#fafafa` | `#e8e8e8` |
 
 `auto` is not a palette: it picks `daylight` or `nightfall` from
-`omarchy-color-scheme` (CONTRACT, GSettings `theme`).
+`omarchy-color-scheme` (CONTRACT, GSettings `theme`). Former `graphite`
+maps to `signal`; former `sandstone` maps to `ink-bone`.
 
 ### Load order and accent
 
@@ -50,6 +52,18 @@ sign-off.
 
 Each theme file also carries a default for those four tokens, so the theme
 renders correctly without the accent provider.
+
+A fourth provider, the named-colour bridge (constant CSS in
+`core/dx-theme.c`), maps GTK's `theme_base_color`, `theme_text_color`,
+`theme_selected_bg_color` and the other `theme_*` names onto our tokens.
+Evolution's canvas widgets (message list, calendar, My Day) and the mail
+preview's injected CSS read colours with `gtk_style_context_lookup_color()`,
+not CSS selectors, so without the bridge they keep the desktop's
+Adwaita-dark colours under a light palette. The preview also uses
+`theme_base_color` against `theme_fg_color` to choose its light or dark
+color scheme. The module also sets `gtk-theme-name` to `Adwaita` or
+`Adwaita-dark`, following the luminance of the palette's `dx_view_bg`, so
+stock widgets land on the same side.
 
 ### Reduced motion
 
@@ -118,7 +132,8 @@ targets them plus stock GTK nodes (`headerbar`, `treeview.view`, `entry`,
 | `.dx-message-list`, `.dx-row-secondary`, `.dx-unread-dot`, `.dx-flag` | Message list and its three-line row parts | 0006 |
 | `.dx-reader`, `.dx-reader-header`, `.dx-reader-subject`, `.dx-reader-meta` | Reader pane and compact header | 0009 |
 | `.dx-remote-content-bar` | "Always load from ‹domain›" bar | 0008 |
-| `.dx-myday`, `.dx-myday-title`, `.dx-myday-time` | My Day column | 0010 |
+| `.dx-reply-bar`, `.dx-reply-button`, `.dx-reply-menu-button` | "Reply ▾" under the message (main view and message window) | 0017 |
+| `.dx-myday`, `.dx-myday-title`, `.dx-myday-time` | My Day column; rows without list colour fills (0018) | 0010, 0018 |
 | `.dx-density-compact`, `.dx-density-comfortable` | Toplevel window, from GSettings `density` (set by the module) | 0011 |
 | `.dx-status-ok` | Status labels | 0011 |
 
@@ -151,7 +166,7 @@ accounts and messages only (`tests/fixtures/eml/`).
 
 ### B. Each theme in its mode
 
-For each of `daylight`, `nightfall`, `graphite`, `sandstone`:
+For each of `daylight`, `nightfall`, `harbor`, `ink-bone`, `signal`:
 
 | # | Criterion |
 |---|---|

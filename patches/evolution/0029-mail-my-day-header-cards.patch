@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:15:27 -0500
+Subject: [PATCH] mail: My Day header menu, Focus and Quote in the column
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+"My Day ▾" opens toggles for the Focus and Quote cards (GSettings
+my-day-show-focus, my-day-show-quote), "⋮" offers New Reminder and Open
+Calendar, and the Focus and Quote cards sit at the bottom of the column.
+Adds those keys and my-day-focus-end.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (My Day matches the mockups)
+Patch-Name: mail-my-day-header-cards
+---
+ data/org.gnome.evolution.mail.gschema.xml.in |  15 ++
+ src/modules/mail/e-mail-shell-content.c      | 159 +++++++++++++++++--
+ 2 files changed, 160 insertions(+), 14 deletions(-)
+
+diff --git a/data/org.gnome.evolution.mail.gschema.xml.in b/data/org.gnome.evolution.mail.gschema.xml.in
+index a6349805f10319a41a2b4997c6aeda0a90d9614d..1a1abe291a9ed38b9a30ffbe902ef2c28fe77aae 100644
+--- a/data/org.gnome.evolution.mail.gschema.xml.in
++++ b/data/org.gnome.evolution.mail.gschema.xml.in
+@@ -891,6 +891,21 @@
+       <_summary>Show the To Do bar as a My Day column</_summary>
+       <_description>When set, the To Do bar in the mail view has a “My Day” title and lists today only. to-do-bar-show-n-days is then ignored but kept. Change of this requires restart of the application.</_description>
+     </key>
++    <key name="my-day-show-focus" type="b">
++      <default>true</default>
++      <_summary>Show the Focus card in My Day</_summary>
++      <_description>Whether the My Day column shows the focus timer.</_description>
++    </key>
++    <key name="my-day-show-quote" type="b">
++      <default>true</default>
++      <_summary>Show the daily quote in My Day</_summary>
++      <_description>Whether the My Day column shows a quote that changes every day.</_description>
++    </key>
++    <key name="my-day-focus-end" type="x">
++      <default>0</default>
++      <_summary>End of the running focus time</_summary>
++      <_description>Unix time at which the running My Day focus time ends, or 0 when no focus time runs.</_description>
++    </key>
+     <key name="to-do-bar-show-n-days" type="u">
+       <default>8</default>
+       <_summary>How many days to show in the To Do bar</_summary>
+diff --git a/src/modules/mail/e-mail-shell-content.c b/src/modules/mail/e-mail-shell-content.c
+index df8de9db06f17363686a8c9a62cb9492d7d11fa5..ede407af534ff84ea4e8a376f86b44cf68a88205 100644
+--- a/src/modules/mail/e-mail-shell-content.c
++++ b/src/modules/mail/e-mail-shell-content.c
+@@ -19,6 +19,7 @@
+ #include <mail/em-utils.h>
+ #include <mail/message-list.h>
+ 
++#include "e-mail-my-day-cards.h"
+ #include "e-mail-shell-backend.h"
+ #include "e-mail-shell-view-actions.h"
+ 
+@@ -95,6 +96,135 @@ mail_shell_content_map_proportion_to_setting_cb (const GValue *value,
+ 	return g_variant_new_int32 (PROPORTION_LOWER_LIMIT + (gint32) (proportion * PROPORTION_LOWER_LIMIT));
+ }
+ 
++static void
++mail_shell_content_new_reminder_cb (GSimpleAction *action,
++				    GVariant *parameter,
++				    gpointer user_data)
++{
++	EMailShellContent *self = user_data;
++	GList *children, *link;
++
++	if (!self->priv->to_do_pane)
++		return;
++
++	/* Same as the To Do pane's own Add Reminder button. */
++	children = gtk_container_get_children (GTK_CONTAINER (self->priv->to_do_pane));
++
++	for (link = children; link; link = g_list_next (link)) {
++		if (GTK_IS_BUTTON (link->data) &&
++		    g_strcmp0 (gtk_widget_get_name (link->data), "dx-myday-add") == 0) {
++			gtk_button_clicked (link->data);
++			break;
++		}
++	}
++
++	g_list_free (children);
++}
++
++static void
++mail_shell_content_open_calendar_cb (GSimpleAction *action,
++				     GVariant *parameter,
++				     gpointer user_data)
++{
++	EShellView *shell_view;
++
++	shell_view = e_shell_content_get_shell_view (E_SHELL_CONTENT (user_data));
++
++	e_shell_window_set_active_view (e_shell_view_get_shell_window (shell_view), "calendar");
++}
++
++/* A flat menu button in the My Day header; varargs are label, action
++ * name pairs, terminated by NULL. */
++static void
++mail_shell_content_add_my_day_menu (GtkWidget *header,
++				    GtkWidget *child,
++				    const gchar *tooltip,
++				    ...)
++{
++	GtkWidget *button;
++	GMenu *menu;
++	const gchar *label;
++	va_list va;
++
++	menu = g_menu_new ();
++	va_start (va, tooltip);
++	while ((label = va_arg (va, const gchar *)) != NULL)
++		g_menu_append (menu, label, va_arg (va, const gchar *));
++	va_end (va);
++
++	button = gtk_menu_button_new ();
++	gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++	gtk_menu_button_set_menu_model (GTK_MENU_BUTTON (button), G_MENU_MODEL (menu));
++	gtk_widget_set_tooltip_text (button, tooltip);
++	gtk_style_context_add_class (gtk_widget_get_style_context (button), "dx-myday-header-button");
++	gtk_container_add (GTK_CONTAINER (button), child);
++	gtk_widget_show_all (button);
++	g_object_unref (menu);
++
++	if (GTK_IS_IMAGE (child))
++		gtk_box_pack_end (GTK_BOX (header), button, FALSE, FALSE, 0);
++	else
++		gtk_box_pack_start (GTK_BOX (header), button, FALSE, FALSE, 0);
++}
++
++static GtkWidget *
++mail_shell_content_new_my_day_header (EMailShellContent *self,
++				      GSettings *settings,
++				      GtkWidget *column)
++{
++	static const gchar *toggle_keys[] = {
++		"my-day-show-focus", "my-day-show-quote"
++	};
++	static const GActionEntry entries[] = {
++		{ "new-reminder", mail_shell_content_new_reminder_cb, NULL, NULL, NULL },
++		{ "open-calendar", mail_shell_content_open_calendar_cb, NULL, NULL, NULL }
++	};
++	GSimpleActionGroup *group;
++	GtkWidget *header, *box, *widget;
++	guint ii;
++
++	group = g_simple_action_group_new ();
++	g_action_map_add_action_entries (G_ACTION_MAP (group), entries, G_N_ELEMENTS (entries), self);
++
++	for (ii = 0; ii < G_N_ELEMENTS (toggle_keys); ii++) {
++		GAction *action = g_settings_create_action (settings, toggle_keys[ii]);
++
++		g_action_map_add_action (G_ACTION_MAP (group), action);
++		g_object_unref (action);
++	}
++
++	gtk_widget_insert_action_group (column, "myday", G_ACTION_GROUP (group));
++	g_object_unref (group);
++
++	header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++	gtk_widget_set_name (header, "dx-myday-header");
++	gtk_style_context_add_class (gtk_widget_get_style_context (header), "dx-myday-header");
++	g_object_set (header, "margin", 4, NULL);
++
++	/* "My Day ▾": what the column shows */
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++	widget = gtk_label_new (_("My Day"));
++	gtk_widget_set_name (widget, "dx-myday-title");
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-myday-title");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++	gtk_box_pack_start (GTK_BOX (box), gtk_image_new_from_icon_name ("pan-down-symbolic", GTK_ICON_SIZE_BUTTON), FALSE, FALSE, 0);
++	self->priv->my_day_title = widget;
++
++	mail_shell_content_add_my_day_menu (header, box, _("Choose what My Day shows"),
++		_("Show Focus"), "myday.my-day-show-focus",
++		_("Show Quote"), "myday.my-day-show-quote",
++		NULL);
++
++	/* "⋮": quick actions */
++	mail_shell_content_add_my_day_menu (header,
++		gtk_image_new_from_icon_name ("view-more-symbolic", GTK_ICON_SIZE_BUTTON), _("More actions"),
++		_("New Reminder"), "myday.new-reminder",
++		_("Open Calendar"), "myday.open-calendar",
++		NULL);
++
++	return header;
++}
++
+ static void
+ mail_shell_content_get_property (GObject *object,
+                                  guint property_id,
+@@ -186,7 +316,8 @@ mail_shell_content_constructed (GObject *object)
+ 	self->priv->to_do_pane = widget;
+ 
+ 	if (g_settings_get_boolean (settings, "to-do-bar-my-day")) {
+-		GtkWidget *column, *title;
++		GtkWidget *column, *header, *card;
++		guint ii;
+ 
+ 		/* My Day: the To Do Bar as a titled column of today's
+ 		 * appointments and tasks, at the far right of the window. */
+@@ -198,23 +329,23 @@ mail_shell_content_constructed (GObject *object)
+ 		gtk_style_context_add_class (gtk_widget_get_style_context (column), "dx-myday");
+ 		self->priv->my_day_column = column;
+ 
+-		title = gtk_label_new (_("My Day"));
+-		gtk_widget_set_name (title, "dx-myday-title");
+-		gtk_style_context_add_class (gtk_widget_get_style_context (title), "dx-myday-title");
+-		g_object_set (title,
+-			"xalign", 0.0,
+-			"margin-start", 12,
+-			"margin-end", 12,
+-			"margin-top", 10,
+-			"margin-bottom", 6,
+-			NULL);
+-		gtk_box_pack_start (GTK_BOX (column), title, FALSE, FALSE, 0);
+-		gtk_widget_show (title);
+-		self->priv->my_day_title = title;
++		/* "My Day ▾" and "⋮" above the sections */
++		header = mail_shell_content_new_my_day_header (self, settings, column);
++		gtk_box_pack_start (GTK_BOX (column), header, FALSE, FALSE, 0);
++		gtk_widget_show (header);
+ 
+ 		gtk_box_pack_start (GTK_BOX (column), widget, TRUE, TRUE, 0);
+ 		gtk_widget_show (widget);
+ 
++		/* FOCUS and the quote of the day under the sections */
++		card = e_mail_my_day_focus_card_new ();
++		g_settings_bind (settings, "my-day-show-focus", card, "visible", G_SETTINGS_BIND_GET);
++		gtk_box_pack_start (GTK_BOX (column), card, FALSE, FALSE, 0);
++
++		card = e_mail_my_day_quote_card_new ();
++		g_settings_bind (settings, "my-day-show-quote", card, "visible", G_SETTINGS_BIND_GET);
++		gtk_box_pack_start (GTK_BOX (column), card, FALSE, FALSE, 0);
++
+ 		/* The "Show To Do Bar" action toggles the pane; take the
+ 		 * column with it. */
+ 		e_binding_bind_property (

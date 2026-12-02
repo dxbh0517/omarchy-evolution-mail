@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 13:07:06 -0500
+Subject: [PATCH] message-list: unread-only dots, star on selection, status
+ icon by the date
+
+Read rows draw no dot, so the unread dot stands out; an unflagged row shows
+its outline star only while selected. The attachment/invite icon sits in a
+fixed slot directly left of the date, which takes only the width it needs.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A4 (three-line rows)
+Patch-Name: message-list-quiet-marks
+---
+ src/e-util/e-cell-avatar.c |  8 +++++-
+ src/e-util/e-cell-avatar.h |  4 +--
+ src/e-util/e-cell-hbox.c   | 59 +++++++++++++++++++++++++++++++++-----
+ src/e-util/e-cell-hbox.h   |  5 ++++
+ src/mail/message-list.c    | 21 ++++++++------
+ 5 files changed, 78 insertions(+), 19 deletions(-)
+
+diff --git a/src/e-util/e-cell-avatar.c b/src/e-util/e-cell-avatar.c
+index 3b0785a780c51cbd88139de7fe5a977d24725882..610b70ddc366457a5141b0e5d6977f55f264f034 100644
+--- a/src/e-util/e-cell-avatar.c
++++ b/src/e-util/e-cell-avatar.c
+@@ -369,6 +369,12 @@ mark_draw (ECellView *ecell_view,
+ 		return;
+ 
+ 	on = GPOINTER_TO_INT (e_table_model_value_at (ecell_view->e_table_model, model_col, row)) != 0;
++
++	/* Read rows show no dot; an unflagged row shows its outline star only
++	 * while selected, as the hint that a click there flags it. */
++	if (!on && (mark->shape == E_CELL_MARK_DOT || !(flags & E_CELL_SELECTED)))
++		return;
++
+ 	cx = x1 + (x2 - x1) / 2.0;
+ 	cy = y1 + (y2 - y1) / 2.0;
+ 
+@@ -378,7 +384,7 @@ mark_draw (ECellView *ecell_view,
+ 		e_utils_get_theme_color (widget, "dx_flag,dx_unread,theme_selected_bg_color", "#e5a50a", &rgba);
+ 	else {
+ 		e_utils_get_theme_color (widget, "dx_text_secondary,theme_unfocused_fg_color,theme_fg_color", "#808080", &rgba);
+-		rgba.alpha *= mark->shape == E_CELL_MARK_DOT ? 0.35 : 0.7;
++		rgba.alpha *= 0.7;
+ 	}
+ 
+ 	cairo_save (cr);
+diff --git a/src/e-util/e-cell-avatar.h b/src/e-util/e-cell-avatar.h
+index 471f2c86461c84fb3de9d7270cfb6e3ca02e6dda..8b9f6e6cbb3109c93cddf6d263431053ac981e91 100644
+--- a/src/e-util/e-cell-avatar.h
++++ b/src/e-util/e-cell-avatar.h
+@@ -44,8 +44,8 @@ void		e_avatar_widget_set_name		(GtkWidget *widget,
+ 
+ /* ECellMark: a small cairo-drawn state mark for a row (no icon theme
+  * needed). The model value is read as a boolean: a dot is the accent
+- * colour when TRUE (unread) and a dim neutral when FALSE; a star is filled
+- * when TRUE (flagged) and an outline when FALSE. */
++ * colour when TRUE (unread) and absent when FALSE; a star is filled when
++ * TRUE (flagged) and, when FALSE, an outline on the selected row only. */
+ #define E_TYPE_CELL_MARK (e_cell_mark_get_type ())
+ #define E_CELL_MARK(obj) (G_TYPE_CHECK_INSTANCE_CAST ((obj), E_TYPE_CELL_MARK, ECellMark))
+ #define E_IS_CELL_MARK(obj) (G_TYPE_CHECK_INSTANCE_TYPE ((obj), E_TYPE_CELL_MARK))
+diff --git a/src/e-util/e-cell-hbox.c b/src/e-util/e-cell-hbox.c
+index 335662dc6390657fa2556fd895ca58e59280feb3..ea244345660adc8aff4c52c6c91663292511ff1b 100644
+--- a/src/e-util/e-cell-hbox.c
++++ b/src/e-util/e-cell-hbox.c
+@@ -118,18 +118,36 @@ ecv_unrealize (ECellView *ecv)
+ /*
+  * ECell::draw method
+  */
+-/* Child widths for ALLOTTED pixels. A negative size is a fixed width in
+- * pixels; the others share what is left, by percentage. */
++/* Child widths in ROW for ALLOTTED pixels. A negative size is a fixed width
++ * in pixels, or at most that for a natural child, which takes only what its
++ * content in ROW needs; the others share what is left, by percentage. */
+ static void
+ ecv_child_widths (ECellHboxView *hbox_view,
+                   gint allotted,
++                  gint view_col,
++                  gint row,
+                   gint *widths)
+ {
++	gboolean *natural_cols = E_CELL_HBOX (hbox_view->cell_view.ecell)->natural_cols;
+ 	gint fixed = 0, rest, i;
+ 
+ 	for (i = 0; i < hbox_view->subcell_view_count; i++) {
+-		if (hbox_view->def_size_cols[i] < 0)
+-			fixed += -hbox_view->def_size_cols[i];
++		gint size = hbox_view->def_size_cols[i];
++
++		if (size >= 0)
++			continue;
++
++		widths[i] = -size;
++		if (natural_cols && natural_cols[i] &&
++		    e_cell_max_width_by_row_implemented (hbox_view->subcell_views[i])) {
++			gint natural = e_cell_max_width_by_row (
++				hbox_view->subcell_views[i],
++				hbox_view->model_cols[i], view_col, row);
++
++			widths[i] = CLAMP (natural, 0, -size);
++		}
++
++		fixed += widths[i];
+ 	}
+ 
+ 	rest = MAX (allotted - fixed, 0);
+@@ -137,7 +155,8 @@ ecv_child_widths (ECellHboxView *hbox_view,
+ 	for (i = 0; i < hbox_view->subcell_view_count; i++) {
+ 		gint size = hbox_view->def_size_cols[i];
+ 
+-		widths[i] = size < 0 ? -size : rest * size / 100;
++		if (size >= 0)
++			widths[i] = rest * size / 100;
+ 	}
+ }
+ 
+@@ -169,7 +188,7 @@ ecv_draw (ECellView *ecell_view,
+ 	gint i;
+ 
+ 	widths = g_newa (gint, MAX (hbox_view->subcell_view_count, 1));
+-	ecv_child_widths (hbox_view, x2 - x1, widths);
++	ecv_child_widths (hbox_view, x2 - x1, view_col, row, widths);
+ 
+ 	for (i = 0; i < hbox_view->subcell_view_count; i++) {
+ 		/* Now cause our subcells to draw their contents,
+@@ -224,7 +243,7 @@ ecv_event (ECellView *ecell_view,
+ 	}
+ 
+ 	widths = g_newa (gint, MAX (hbox_view->subcell_view_count, 1));
+-	ecv_child_widths (hbox_view, ecv_allotted_width (ecell_view, view_col), widths);
++	ecv_child_widths (hbox_view, ecv_allotted_width (ecell_view, view_col), view_col, row, widths);
+ 
+ 	/* Cell coordinates are relative to the cell; pick the child under x
+ 	 * and hand it coordinates relative to that child. */
+@@ -315,6 +334,9 @@ ecv_dispose (GObject *object)
+ 	g_free (ecv->def_size_cols);
+ 	ecv->def_size_cols = NULL;
+ 
++	g_free (ecv->natural_cols);
++	ecv->natural_cols = NULL;
++
+ 	G_OBJECT_CLASS (e_cell_hbox_parent_class)->dispose (object);
+ }
+ 
+@@ -380,11 +402,34 @@ e_cell_hbox_append (ECellHbox *hbox,
+ 	hbox->subcells = g_renew (ECell *, hbox->subcells, hbox->subcell_count);
+ 	hbox->model_cols = g_renew (int, hbox->model_cols, hbox->subcell_count);
+ 	hbox->def_size_cols = g_renew (int, hbox->def_size_cols, hbox->subcell_count);
++	hbox->natural_cols = g_renew (gboolean, hbox->natural_cols, hbox->subcell_count);
+ 
+ 	hbox->subcells[hbox->subcell_count - 1]   = subcell;
+ 	hbox->model_cols[hbox->subcell_count - 1] = model_col;
+ 	hbox->def_size_cols[hbox->subcell_count - 1] = size;
++	hbox->natural_cols[hbox->subcell_count - 1] = FALSE;
+ 
+ 	if (subcell)
+ 		g_object_ref_sink (subcell);
+ }
++
++/**
++ * e_cell_hbox_append_natural:
++ * @hbox: an #ECellHbox
++ * @subcell: the child cell
++ * @model_col: model column the child reads
++ * @max_size: the most pixels the child may take
++ *
++ * Like e_cell_hbox_append() with a fixed width of @max_size pixels, except
++ * that in each row the child takes only the width its content needs there,
++ * when it can tell, and the children sharing by percentage get the rest.
++ **/
++void
++e_cell_hbox_append_natural (ECellHbox *hbox,
++                            ECell *subcell,
++                            gint model_col,
++                            gint max_size)
++{
++	e_cell_hbox_append (hbox, subcell, model_col, -ABS (max_size));
++	hbox->natural_cols[hbox->subcell_count - 1] = TRUE;
++}
+diff --git a/src/e-util/e-cell-hbox.h b/src/e-util/e-cell-hbox.h
+index 3106f501cc3538c2617591a50f1c08e294e40817..2a04fc5110bbaa60dec22ffcea2cbd1b48816f03 100644
+--- a/src/e-util/e-cell-hbox.h
++++ b/src/e-util/e-cell-hbox.h
+@@ -47,6 +47,7 @@ struct _ECellHbox {
+ 	ECell **subcells;
+ 	gint *model_cols;
+ 	gint *def_size_cols;
++	gboolean *natural_cols;
+ };
+ 
+ struct _ECellHboxView {
+@@ -68,6 +69,10 @@ void		e_cell_hbox_append		(ECellHbox *vbox,
+ 						 ECell *subcell,
+ 						 gint model_col,
+ 						 gint size);
++void		e_cell_hbox_append_natural	(ECellHbox *hbox,
++						 ECell *subcell,
++						 gint model_col,
++						 gint max_size);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 51e8afc528eeffadc9aaa78baf62785703050545..7c360ede77389d16fe7506ff16f2040453778848 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -2475,9 +2475,9 @@ filter_date (const gint64 *pdate)
+  *   [dot] [avatar] sender ............ [attachment] date
+  *                  subject (threaded)
+  *                  body preview, one line
+- * The dot (accent when unread, dim when read) and the avatar sit in fixed
+- * leading margins so names stay aligned; the Flagged column with its star
+- * follows this column in the vertical view. */
++ * The dot (accent when unread, nothing when read) and the avatar sit in
++ * fixed leading margins so names stay aligned; the Flagged column with its
++ * star follows this column in the vertical view. */
+ static ECell *
+ create_three_line_composite_cell (gint col)
+ {
+@@ -2526,11 +2526,13 @@ create_three_line_composite_cell (gint col)
+ 	e_cell_text_set_base_weight (E_CELL_TEXT (cell_from), PANGO_WEIGHT_SEMIBOLD);
+ 	e_cell_text_set_collapse_empty (E_CELL_TEXT (cell_preview), TRUE);
+ 
+-	/* Negative sizes are fixed pixels: the clip and date keep their
+-	 * width and the sender takes the rest at any list width. */
++	/* Negative sizes are fixed pixels and the sender takes the rest at
++	 * any list width. The date is only as wide as its text, so the clip's
++	 * 20px slot puts the 16px icon 6px before it (2px slack plus the
++	 * text's 4px pad) instead of floating mid-line beside a short date. */
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_from, col, 100);
+-	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_attach, COL_ATTACHMENT, -18);
+-	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_date, COL_SENT, -92);
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_attach, COL_ATTACHMENT, -20);
++	e_cell_hbox_append_natural (E_CELL_HBOX (cell_hbox), cell_date, COL_SENT, 92);
+ 
+ 	/* Thread expanders live on the first line, like the stock cell. */
+ 	cell_tree = e_cell_tree_new (TRUE, FALSE, cell_hbox);
+@@ -2709,8 +2711,9 @@ message_list_create_extras (GSettings *mail_settings)
+ 	e_table_extras_add_cell (extras, "render_attachment", cell);
+ 	g_object_unref (cell);
+ 
+-	/* A star on every row: an outline, filled when flagged. Clicks reach
+-	 * on_click () through the table's "click" signal and toggle the flag. */
++	/* A filled star when flagged, an outline only on the selected row and
++	 * nothing otherwise. Clicks reach on_click () through the table's
++	 * "click" signal and toggle the flag, also where no star is drawn. */
+ 	cell = e_cell_mark_new (E_CELL_MARK_STAR, 14);
+ 	e_table_extras_add_cell (extras, "render_flagged", cell);
+ 	g_object_unref (cell);

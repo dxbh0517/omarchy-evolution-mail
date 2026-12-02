@@ -1,0 +1,895 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:35:20 -0500
+Subject: [PATCH] mail: category tabs, People and Bundles above and below the
+ list
+
+The list header becomes the hybrid mockup's: Primary (with its unread
+count), Transactions, Updates and Promotions tabs that filter the list,
+remembered per folder; on Primary a "People" label, and under the list a
+Bundles box (Notifications, Newsletters, Receipts) with unread counts and
+recent senders that switches tabs. Refresh, sort and the unread toggle sit
+on the section row. Tabs are hidden in Sent, Drafts, Junk, Trash and
+search folders. The folder title and count move to the top toolbar.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (list as in the hybrid mockup)
+Patch-Name: mail-category-tabs-bundles
+---
+ src/mail/e-mail-list-header.c | 724 ++++++++++++++++++++++++++++------
+ src/mail/e-mail-list-header.h |   2 +
+ src/mail/e-mail-paned-view.c  |   4 +
+ 3 files changed, 620 insertions(+), 110 deletions(-)
+
+diff --git a/src/mail/e-mail-list-header.c b/src/mail/e-mail-list-header.c
+index 2f8caaab3ebc6f3fb8d6ea6951fd3bf25b13a6f4..7354000a6a63b38fe3078b4ef481b20690f28147 100644
+--- a/src/mail/e-mail-list-header.c
++++ b/src/mail/e-mail-list-header.c
+@@ -3,8 +3,15 @@
+  *
+  * SPDX-FileCopyrightText: (C) 2026 dxbh evolution-mail
+  *
+- * Header above the message list: folder name, message count, and a row
+- * with refresh, sort and an unread-only filter, as in the mockups.
++ * Header above the message list, as in the hybrid mockup: category tabs
++ * (Primary, Transactions, Updates, Promotions), then a section row with
++ * the "People" label and the refresh, sort and unread-only tools. It also
++ * builds the Bundles box the view packs below the list: one row per other
++ * category with its unread count and latest senders.
++ *
++ * The tab is kept per folder in the view's state file and applied as an
++ * extra filter, so it combines with the user's search.
++ *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+@@ -13,110 +20,441 @@
+ #include <string.h>
+ #include <glib/gi18n.h>
+ #include <e-util/e-util.h>
++#include <shell/e-shell-view.h>
+ 
+ #include <libemail-engine/libemail-engine.h>
+ 
++#include "e-mail-backend.h"
++#include "e-mail-categories.h"
+ #include "e-mail-reader.h"
+ #include "e-mail-reader-utils.h"
++#include "e-mail-view.h"
+ #include "message-list.h"
+ #include "e-mail-list-header.h"
+ 
++#define STATE_KEY_CATEGORY "DxCategory"
++#define SUMMARY_DELAY_MS 800
++#define UNREAD_EXPR "(not (system-flag \"Seen\"))"
++
++#define N_BUNDLES 3
++
++/* Bundle rows in mockup order, each the shortcut to a tab. */
++static const struct {
++	EMailCategory category;
++	const gchar *name;
++	const gchar *icon_name;
++} bundles[N_BUNDLES] = {
++	{ E_MAIL_CATEGORY_UPDATES, N_("Notifications"), "preferences-system-notifications-symbolic" },
++	{ E_MAIL_CATEGORY_PROMOTIONS, N_("Newsletters"), "mail-read-symbolic" },
++	{ E_MAIL_CATEGORY_TRANSACTIONS, N_("Receipts"), "x-office-document-symbolic" }
++};
++
+ typedef struct {
+ 	EMailReader *reader;
+-	GtkWidget *title_label;
+-	GtkWidget *count_label;
++	GSettings *settings;
++
++	GtkWidget *tabs_box;
++	GtkWidget *tabs[E_MAIL_N_CATEGORIES];
++	GtkWidget *primary_count;
++	GtkWidget *section_label;
+ 	GtkWidget *refresh_button;
+ 	GtkWidget *sort_button;
+ 	GtkWidget *filter_button;
++
++	GtkWidget *bundles_box; /* owned until the view packs it */
++	GtkWidget *bundle_count[N_BUNDLES];
++	GtkWidget *bundle_senders[N_BUNDLES];
++	gulong bundles_activated_id;
++	GtkWidget *bundles_list;
++
++	CamelFolder *folder;
++	gulong folder_changed_id;
++	gboolean categorized;
++	EMailCategory category;
+ 	gboolean unread_only;
++	gboolean updating_tabs;
++	gboolean folder_set_up;
++
++	GCancellable *summary_cancellable;
++	CamelFolder *summary_folder; /* not referenced; the folder being counted */
++	gboolean summary_again; /* another request came in while counting */
++	guint summary_timeout_id;
+ 
+ 	gulong folder_loaded_id;
+-	gulong message_list_built_id;
++	gulong overrides_changed_id;
+ } HeaderData;
+ 
++static void
++header_set_folder (HeaderData *hd,
++		   CamelFolder *folder)
++{
++	if (hd->folder == folder)
++		return;
++
++	if (hd->folder != NULL) {
++		if (hd->folder_changed_id != 0)
++			g_signal_handler_disconnect (hd->folder, hd->folder_changed_id);
++		hd->folder_changed_id = 0;
++		g_clear_object (&hd->folder);
++	}
++
++	if (folder != NULL)
++		hd->folder = g_object_ref (folder);
++}
++
+ static void
+ header_data_free (gpointer data)
+ {
+ 	HeaderData *hd = data;
+ 
++	if (hd->summary_cancellable != NULL) {
++		g_cancellable_cancel (hd->summary_cancellable);
++		g_clear_object (&hd->summary_cancellable);
++	}
++	if (hd->summary_timeout_id != 0)
++		g_source_remove (hd->summary_timeout_id);
++
++	header_set_folder (hd, NULL);
++
+ 	if (hd->folder_loaded_id != 0)
+ 		g_signal_handler_disconnect (hd->reader, hd->folder_loaded_id);
+-	if (hd->message_list_built_id != 0) {
+-		GtkWidget *ml = e_mail_reader_get_message_list (hd->reader);
+-		if (ml != NULL)
+-			g_signal_handler_disconnect (ml, hd->message_list_built_id);
+-	}
++	if (hd->overrides_changed_id != 0)
++		g_signal_handler_disconnect (hd->settings, hd->overrides_changed_id);
++	if (hd->bundles_activated_id != 0)
++		g_signal_handler_disconnect (hd->bundles_list, hd->bundles_activated_id);
++
++	g_clear_object (&hd->bundles_list);
++	g_clear_object (&hd->bundles_box);
++	g_clear_object (&hd->settings);
+ 	g_object_unref (hd->reader);
+ 	g_free (hd);
+ }
+ 
++static GKeyFile *
++header_ref_state (HeaderData *hd,
++		  CamelFolder *folder,
++		  EShellView **out_shell_view,
++		  gchar **out_group)
++{
++	EShellView *shell_view;
++	gchar *folder_uri;
++
++	if (!E_IS_MAIL_VIEW (hd->reader) || folder == NULL)
++		return NULL;
++
++	shell_view = e_mail_view_get_shell_view (E_MAIL_VIEW (hd->reader));
++	if (shell_view == NULL)
++		return NULL;
++
++	folder_uri = e_mail_folder_uri_from_folder (folder);
++	*out_group = g_strdup_printf ("Folder %s", folder_uri);
++	*out_shell_view = shell_view;
++	g_free (folder_uri);
++
++	return e_shell_view_get_state_key_file (shell_view);
++}
++
++static EMailCategory
++header_load_category (HeaderData *hd,
++		      CamelFolder *folder)
++{
++	EShellView *shell_view = NULL;
++	GKeyFile *key_file;
++	EMailCategory category;
++	gchar *group = NULL;
++	gchar *value;
++
++	key_file = header_ref_state (hd, folder, &shell_view, &group);
++	if (key_file == NULL)
++		return E_MAIL_CATEGORY_PRIMARY;
++
++	value = g_key_file_get_string (key_file, group, STATE_KEY_CATEGORY, NULL);
++	category = e_mail_category_from_string (value);
++
++	g_free (value);
++	g_free (group);
++
++	return category;
++}
++
+ static void
+-update_folder (HeaderData *hd)
++header_save_category (HeaderData *hd)
+ {
+-	CamelFolder *folder;
+-	const gchar *display_name;
++	EShellView *shell_view = NULL;
++	GKeyFile *key_file;
++	gchar *group = NULL;
+ 
+-	folder = e_mail_reader_ref_folder (hd->reader);
+-	if (folder == NULL) {
+-		gtk_label_set_text (GTK_LABEL (hd->title_label), _("Inbox"));
+-		gtk_label_set_text (GTK_LABEL (hd->count_label), "");
++	key_file = header_ref_state (hd, hd->folder, &shell_view, &group);
++	if (key_file == NULL)
+ 		return;
+-	}
+ 
+-	display_name = camel_folder_get_display_name (folder);
+-	if (display_name == NULL || *display_name == '\0')
+-		display_name = camel_folder_get_full_name (folder);
+-	/* IMAP servers name the inbox "INBOX"; show it as everywhere else. */
+-	if (display_name == NULL || g_ascii_strcasecmp (display_name, "INBOX") == 0)
+-		display_name = _("Inbox");
+-	gtk_label_set_text (GTK_LABEL (hd->title_label), display_name);
++	g_key_file_set_string (key_file, group, STATE_KEY_CATEGORY,
++		e_mail_category_to_string (hd->category));
++	e_shell_view_set_state_dirty (shell_view);
+ 
+-	g_object_unref (folder);
++	g_free (group);
+ }
+ 
+-/* The folder's total, as in the mockups ("1,234 messages"), not the rows
+- * loaded so far: the list loads in pages. */
++/* The tab and the unread-only toggle, ANDed with any search. */
+ static void
+-update_count (HeaderData *hd)
++header_apply_filter (HeaderData *hd)
++{
++	GtkWidget *ml;
++	const gchar *category_expr = NULL;
++	gchar *expr = NULL;
++
++	ml = e_mail_reader_get_message_list (hd->reader);
++	if (ml == NULL)
++		return;
++
++	if (hd->categorized)
++		category_expr = e_mail_category_get_expression (hd->category);
++
++	if (category_expr != NULL && hd->unread_only)
++		expr = g_strdup_printf ("(and %s %s)", category_expr, UNREAD_EXPR);
++	else if (category_expr != NULL)
++		expr = g_strdup (category_expr);
++	else if (hd->unread_only)
++		expr = g_strdup (UNREAD_EXPR);
++
++	message_list_set_extra_filter (MESSAGE_LIST (ml), expr);
++
++	g_free (expr);
++}
++
++static void
++header_update_visibility (HeaderData *hd)
++{
++	gboolean on_primary = hd->categorized && hd->category == E_MAIL_CATEGORY_PRIMARY;
++
++	gtk_widget_set_visible (hd->tabs_box, hd->categorized);
++	gtk_widget_set_visible (hd->section_label, on_primary);
++	gtk_widget_set_visible (hd->bundles_box, on_primary);
++}
++
++static void
++header_sync_tabs (HeaderData *hd)
++{
++	hd->updating_tabs = TRUE;
++	gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (hd->tabs[hd->category]), TRUE);
++	hd->updating_tabs = FALSE;
++}
++
++static void
++set_count_label (GtkWidget *label,
++		 guint count)
+ {
+-	CamelFolder *folder;
+-	guint count;
+-	gchar number[32];
+ 	gchar *text;
+ 
+-	folder = e_mail_reader_ref_folder (hd->reader);
+-	if (folder == NULL) {
+-		gtk_label_set_text (GTK_LABEL (hd->count_label), "");
++	if (count == 0) {
++		gtk_widget_hide (label);
+ 		return;
+ 	}
+ 
+-	count = camel_folder_get_message_count (folder);
+-	g_object_unref (folder);
+-
+-	/* %' groups digits per the locale (glibc). */
+-	snprintf (number, sizeof (number), "%'u", count);
+-	text = g_strdup_printf (ngettext ("%s message", "%s messages", count), number);
+-	gtk_label_set_text (GTK_LABEL (hd->count_label), text);
++	text = g_strdup_printf ("%u", count);
++	gtk_label_set_text (GTK_LABEL (label), text);
++	gtk_widget_show (label);
+ 	g_free (text);
+ }
+ 
++static void header_schedule_summary (HeaderData *hd, guint delay_ms);
++
++static void
++summary_done_cb (GObject *source_object,
++		 GAsyncResult *result,
++		 gpointer user_data)
++{
++	HeaderData *hd;
++	EMailCategoriesSummary *summary;
++	GError *local_error = NULL;
++	guint ii;
++
++	summary = e_mail_categories_summarize_finish (result, &local_error);
++
++	/* Cancelled when the header is gone or a newer run started:
++	 * do not touch user_data then. */
++	if (g_error_matches (local_error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
++		g_clear_error (&local_error);
++		return;
++	}
++
++	hd = user_data;
++
++	g_clear_object (&hd->summary_cancellable);
++	hd->summary_folder = NULL;
++	if (hd->summary_again)
++		header_schedule_summary (hd, SUMMARY_DELAY_MS);
++
++	if (local_error != NULL) {
++		g_debug ("%s: %s", G_STRFUNC, local_error->message);
++		g_clear_error (&local_error);
++		return;
++	}
++
++	set_count_label (hd->primary_count, summary->unread[E_MAIL_CATEGORY_PRIMARY]);
++
++	for (ii = 0; ii < N_BUNDLES; ii++) {
++		const gchar *senders = summary->senders[bundles[ii].category];
++
++		set_count_label (hd->bundle_count[ii], summary->unread[bundles[ii].category]);
++		gtk_label_set_text (GTK_LABEL (hd->bundle_senders[ii]), senders ? senders : _("No messages"));
++	}
++
++	e_mail_categories_summary_free (summary);
++}
++
++static gboolean
++summary_timeout_cb (gpointer user_data)
++{
++	HeaderData *hd = user_data;
++
++	hd->summary_timeout_id = 0;
++
++	/* A count of this folder is running: never cancel it (on a big
++	 * folder every list rebuild would restart it and it would never
++	 * finish); run once more when it is done. A different folder's
++	 * count is stale, so that one is cancelled. */
++	if (hd->summary_cancellable != NULL) {
++		if (hd->summary_folder == hd->folder) {
++			hd->summary_again = TRUE;
++			return G_SOURCE_REMOVE;
++		}
++
++		g_cancellable_cancel (hd->summary_cancellable);
++		g_clear_object (&hd->summary_cancellable);
++	}
++
++	hd->summary_again = FALSE;
++
++	if (hd->folder == NULL || !hd->categorized)
++		return G_SOURCE_REMOVE;
++
++	hd->summary_folder = hd->folder;
++	hd->summary_cancellable = g_cancellable_new ();
++	e_mail_categories_summarize (hd->folder, hd->summary_cancellable, summary_done_cb, hd);
++
++	return G_SOURCE_REMOVE;
++}
++
++/* Debounced: folder changes arrive in bursts while mail syncs. */
++static void
++header_schedule_summary (HeaderData *hd,
++			 guint delay_ms)
++{
++	if (hd->summary_timeout_id != 0)
++		g_source_remove (hd->summary_timeout_id);
++
++	hd->summary_timeout_id = e_named_timeout_add (delay_ms, summary_timeout_cb, hd);
++}
++
++static void
++folder_changed_cb (CamelFolder *folder,
++		   CamelFolderChangeInfo *changes,
++		   gpointer user_data)
++{
++	header_schedule_summary (user_data, SUMMARY_DELAY_MS);
++}
++
++static ESourceRegistry *
++header_get_registry (HeaderData *hd)
++{
++	EMailBackend *backend;
++
++	backend = e_mail_reader_get_backend (hd->reader);
++	if (backend == NULL)
++		return NULL;
++
++	return e_mail_session_get_registry (e_mail_backend_get_session (backend));
++}
++
+ static void
+ folder_loaded_cb (EMailReader *reader,
+ 		  gpointer user_data)
+ {
+ 	HeaderData *hd = user_data;
++	CamelFolder *folder;
+ 
+-	update_folder (hd);
+-	update_count (hd);
++	folder = e_mail_reader_ref_folder (reader);
++
++	/* Also emitted after every rebuild of the list. A search folder (the
++	 * unified inbox) fills after it is selected without a reliable
++	 * "changed" signal, so a rebuild recounts the bundles, debounced. */
++	if (hd->folder_set_up && folder == hd->folder) {
++		header_schedule_summary (hd, SUMMARY_DELAY_MS);
++		g_clear_object (&folder);
++		return;
++	}
++
++	hd->folder_set_up = TRUE;
++	header_set_folder (hd, folder);
++	if (folder != NULL)
++		hd->folder_changed_id = g_signal_connect (folder, "changed",
++			G_CALLBACK (folder_changed_cb), hd);
++
++	hd->categorized = folder != NULL &&
++		e_mail_category_folder_is_categorized (folder, header_get_registry (hd));
++	hd->category = hd->categorized ? header_load_category (hd, folder) : E_MAIL_CATEGORY_PRIMARY;
++
++	/* Old counts belong to the previous folder. */
++	gtk_widget_hide (hd->primary_count);
++
++	header_sync_tabs (hd);
++	header_apply_filter (hd);
++	header_update_visibility (hd);
++	header_schedule_summary (hd, 0);
++
++	g_clear_object (&folder);
+ }
+ 
+ static void
+-message_list_built_cb (MessageList *message_list,
+-		       gpointer user_data)
++overrides_changed_cb (GSettings *settings,
++		      const gchar *key,
++		      gpointer user_data)
+ {
+ 	HeaderData *hd = user_data;
+ 
+-	update_count (hd);
++	header_apply_filter (hd);
++	header_schedule_summary (hd, SUMMARY_DELAY_MS);
++}
++
++static void
++tab_toggled_cb (GtkToggleButton *button,
++		gpointer user_data)
++{
++	HeaderData *hd = user_data;
++	guint ii;
++
++	if (hd->updating_tabs || !gtk_toggle_button_get_active (button))
++		return;
++
++	for (ii = 0; ii < E_MAIL_N_CATEGORIES; ii++) {
++		if (hd->tabs[ii] == GTK_WIDGET (button))
++			break;
++	}
++
++	if (ii == E_MAIL_N_CATEGORIES || (EMailCategory) ii == hd->category)
++		return;
++
++	hd->category = ii;
++	header_save_category (hd);
++	header_apply_filter (hd);
++	header_update_visibility (hd);
++}
++
++static void
++bundle_activated_cb (GtkListBox *list_box,
++		     GtkListBoxRow *row,
++		     gpointer user_data)
++{
++	HeaderData *hd = user_data;
++	gint index;
++
++	index = gtk_list_box_row_get_index (row);
++	if (index < 0 || index >= N_BUNDLES)
++		return;
++
++	/* The toggled handler switches the filter and saves the tab. */
++	gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (hd->tabs[bundles[index].category]), TRUE);
+ }
+ 
+ static void
+@@ -163,7 +501,7 @@ apply_sort (HeaderData *hd,
+ 
+ 	/* Translators: %s is a sort key such as "Date" */
+ 	text = g_strdup_printf (_("Sort by: %s"), label);
+-	gtk_button_set_label (GTK_BUTTON (hd->sort_button), text);
++	gtk_widget_set_tooltip_text (hd->sort_button, text);
+ 	g_free (text);
+ }
+ 
+@@ -193,62 +531,88 @@ filter_clicked_cb (GtkToggleButton *button,
+ 		   gpointer user_data)
+ {
+ 	HeaderData *hd = user_data;
+-	GtkWidget *ml;
+ 
+ 	hd->unread_only = gtk_toggle_button_get_active (button);
++	header_apply_filter (hd);
++}
+ 
+-	/* Same expression as the stock "Unread Messages" filter. */
+-	ml = e_mail_reader_get_message_list (hd->reader);
+-	if (ml != NULL)
+-		message_list_set_search (MESSAGE_LIST (ml),
+-			hd->unread_only ? "(match-all (not (system-flag \"Seen\")))" : NULL);
++static void
++add_class (GtkWidget *widget,
++	   const gchar *class_name)
++{
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), class_name);
+ }
+ 
+-GtkWidget *
+-e_mail_list_header_new (EMailReader *reader)
++static GtkWidget *
++create_tabs (HeaderData *hd)
+ {
+-	HeaderData *hd;
+ 	GtkWidget *box;
+-	GtkWidget *title_box;
+-	GtkWidget *tools_box;
+-	GtkWidget *sort_menu;
+-	GtkWidget *sort_item;
+-
+-	g_return_val_if_fail (E_IS_MAIL_READER (reader), NULL);
++	GSList *group = NULL;
++	guint ii;
++
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
++	gtk_widget_set_name (box, "dx-category-tabs");
++	add_class (box, "dx-category-tabs");
++
++	for (ii = 0; ii < E_MAIL_N_CATEGORIES; ii++) {
++		GtkWidget *tab, *content, *label;
++
++		tab = gtk_radio_button_new (group);
++		group = gtk_radio_button_get_group (GTK_RADIO_BUTTON (tab));
++		gtk_toggle_button_set_mode (GTK_TOGGLE_BUTTON (tab), FALSE);
++		gtk_button_set_relief (GTK_BUTTON (tab), GTK_RELIEF_NONE);
++		add_class (tab, "dx-category-tab");
++
++		content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 5);
++		gtk_widget_set_halign (content, GTK_ALIGN_CENTER);
++		gtk_container_add (GTK_CONTAINER (tab), content);
++
++		label = gtk_label_new (e_mail_category_get_label (ii));
++		gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
++		gtk_box_pack_start (GTK_BOX (content), label, FALSE, FALSE, 0);
++
++		if (ii == E_MAIL_CATEGORY_PRIMARY) {
++			hd->primary_count = gtk_label_new ("");
++			add_class (hd->primary_count, "dx-category-count");
++			gtk_widget_set_no_show_all (hd->primary_count, TRUE);
++			gtk_box_pack_start (GTK_BOX (content), hd->primary_count, FALSE, FALSE, 0);
++		}
+ 
+-	hd = g_new0 (HeaderData, 1);
+-	hd->reader = g_object_ref (reader);
++		hd->tabs[ii] = tab;
++		gtk_box_pack_start (GTK_BOX (box), tab, TRUE, TRUE, 0);
++	}
+ 
+-	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
+-	gtk_widget_set_name (box, "dx-list-header");
+-	gtk_style_context_add_class (gtk_widget_get_style_context (box), "dx-list-header");
+-	g_object_set_data_full (G_OBJECT (box), "dx-list-header-data", hd, header_data_free);
++	for (ii = 0; ii < E_MAIL_N_CATEGORIES; ii++)
++		g_signal_connect (hd->tabs[ii], "toggled", G_CALLBACK (tab_toggled_cb), hd);
+ 
+-	title_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+-	gtk_box_pack_start (GTK_BOX (box), title_box, FALSE, FALSE, 0);
++	return box;
++}
+ 
+-	hd->title_label = gtk_label_new ("");
+-	gtk_label_set_xalign (GTK_LABEL (hd->title_label), 0.0);
+-	gtk_widget_set_name (hd->title_label, "dx-list-title");
+-	gtk_style_context_add_class (gtk_widget_get_style_context (hd->title_label), "dx-list-title");
+-	gtk_box_pack_start (GTK_BOX (title_box), hd->title_label, TRUE, TRUE, 0);
++static GtkWidget *
++create_section_row (HeaderData *hd)
++{
++	GtkWidget *row;
++	GtkWidget *sort_menu;
++	GtkWidget *sort_item;
+ 
+-	hd->count_label = gtk_label_new ("");
+-	gtk_widget_set_name (hd->count_label, "dx-list-count");
+-	gtk_style_context_add_class (gtk_widget_get_style_context (hd->count_label), "dx-list-count");
+-	gtk_box_pack_end (GTK_BOX (title_box), hd->count_label, FALSE, FALSE, 0);
++	row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
++	gtk_widget_set_name (row, "dx-list-tools");
++	add_class (row, "dx-list-tools");
+ 
+-	tools_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+-	gtk_widget_set_name (tools_box, "dx-list-tools");
+-	gtk_style_context_add_class (gtk_widget_get_style_context (tools_box), "dx-list-tools");
+-	gtk_box_pack_start (GTK_BOX (box), tools_box, FALSE, FALSE, 0);
++	hd->section_label = gtk_label_new (_("People"));
++	gtk_label_set_xalign (GTK_LABEL (hd->section_label), 0.0);
++	gtk_widget_set_no_show_all (hd->section_label, TRUE);
++	add_class (hd->section_label, "dx-list-section");
++	gtk_box_pack_start (GTK_BOX (row), hd->section_label, TRUE, TRUE, 0);
+ 
+-	hd->refresh_button = gtk_button_new_from_icon_name ("view-refresh-symbolic", GTK_ICON_SIZE_BUTTON);
+-	gtk_button_set_relief (GTK_BUTTON (hd->refresh_button), GTK_RELIEF_NONE);
+-	gtk_widget_set_tooltip_text (hd->refresh_button, _("Check for new messages in this folder"));
+-	g_signal_connect (hd->refresh_button, "clicked",
+-		G_CALLBACK (refresh_clicked_cb), hd);
+-	gtk_box_pack_start (GTK_BOX (tools_box), hd->refresh_button, FALSE, FALSE, 0);
++	hd->filter_button = gtk_toggle_button_new ();
++	gtk_button_set_image (GTK_BUTTON (hd->filter_button),
++		gtk_image_new_from_icon_name ("mail-unread-symbolic", GTK_ICON_SIZE_BUTTON));
++	gtk_button_set_relief (GTK_BUTTON (hd->filter_button), GTK_RELIEF_NONE);
++	gtk_widget_set_tooltip_text (hd->filter_button, _("Show unread messages only"));
++	g_signal_connect (hd->filter_button, "toggled",
++		G_CALLBACK (filter_clicked_cb), hd);
++	gtk_box_pack_end (GTK_BOX (row), hd->filter_button, FALSE, FALSE, 0);
+ 
+ 	sort_menu = gtk_menu_new ();
+ 	sort_item = gtk_menu_item_new_with_label (_("Date"));
+@@ -266,34 +630,174 @@ e_mail_list_header_new (EMailReader *reader)
+ 
+ 	hd->sort_button = gtk_menu_button_new ();
+ 	gtk_menu_button_set_popup (GTK_MENU_BUTTON (hd->sort_button), sort_menu);
+-	gtk_button_set_label (GTK_BUTTON (hd->sort_button), _("Sort by: Date"));
++	gtk_button_set_image (GTK_BUTTON (hd->sort_button),
++		gtk_image_new_from_icon_name ("view-sort-descending-symbolic", GTK_ICON_SIZE_BUTTON));
+ 	gtk_button_set_relief (GTK_BUTTON (hd->sort_button), GTK_RELIEF_NONE);
+-	gtk_box_pack_start (GTK_BOX (tools_box), hd->sort_button, FALSE, FALSE, 0);
++	gtk_widget_set_tooltip_text (hd->sort_button, _("Sort by: Date"));
++	gtk_box_pack_end (GTK_BOX (row), hd->sort_button, FALSE, FALSE, 0);
+ 
+-	hd->filter_button = gtk_toggle_button_new ();
+-	gtk_button_set_image (GTK_BUTTON (hd->filter_button),
+-		gtk_image_new_from_icon_name ("mail-unread-symbolic", GTK_ICON_SIZE_BUTTON));
+-	gtk_button_set_relief (GTK_BUTTON (hd->filter_button), GTK_RELIEF_NONE);
+-	gtk_widget_set_tooltip_text (hd->filter_button, _("Show unread messages only"));
+-	g_signal_connect (hd->filter_button, "toggled",
+-		G_CALLBACK (filter_clicked_cb), hd);
+-	gtk_box_pack_end (GTK_BOX (tools_box), hd->filter_button, FALSE, FALSE, 0);
++	hd->refresh_button = gtk_button_new_from_icon_name ("view-refresh-symbolic", GTK_ICON_SIZE_BUTTON);
++	gtk_button_set_relief (GTK_BUTTON (hd->refresh_button), GTK_RELIEF_NONE);
++	gtk_widget_set_tooltip_text (hd->refresh_button, _("Check for new messages in this folder"));
++	g_signal_connect (hd->refresh_button, "clicked",
++		G_CALLBACK (refresh_clicked_cb), hd);
++	gtk_box_pack_end (GTK_BOX (row), hd->refresh_button, FALSE, FALSE, 0);
+ 
+-	hd->folder_loaded_id = g_signal_connect (reader, "folder-loaded",
+-		G_CALLBACK (folder_loaded_cb), hd);
++	return row;
++}
+ 
+-	{
+-		GtkWidget *ml = e_mail_reader_get_message_list (reader);
+-		if (ml != NULL) {
+-			hd->message_list_built_id = g_signal_connect (ml, "message-list-built",
+-				G_CALLBACK (message_list_built_cb), hd);
+-		}
++static GtkWidget *
++create_bundles (HeaderData *hd)
++{
++	GtkWidget *box, *label, *list;
++	guint ii;
++
++	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++	gtk_widget_set_name (box, "dx-bundles");
++	add_class (box, "dx-bundles");
++	gtk_widget_set_no_show_all (box, TRUE);
++
++	label = gtk_label_new (_("Bundles"));
++	gtk_label_set_xalign (GTK_LABEL (label), 0.0);
++	add_class (label, "dx-list-section");
++	gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
++	gtk_widget_show (label);
++
++	list = gtk_list_box_new ();
++	gtk_list_box_set_selection_mode (GTK_LIST_BOX (list), GTK_SELECTION_NONE);
++	gtk_list_box_set_activate_on_single_click (GTK_LIST_BOX (list), TRUE);
++	gtk_box_pack_start (GTK_BOX (box), list, FALSE, FALSE, 0);
++	/* Referenced: the view may destroy the bundles before the header. */
++	hd->bundles_list = g_object_ref (list);
++
++	for (ii = 0; ii < N_BUNDLES; ii++) {
++		GtkWidget *row, *hbox, *text_box, *line, *widget;
++		gchar *tooltip;
++
++		row = gtk_list_box_row_new ();
++		add_class (row, "dx-bundle-row");
++		/* Translators: %s is a category tab name, such as "Updates" */
++		tooltip = g_strdup_printf (_("Show %s"), e_mail_category_get_label (bundles[ii].category));
++		gtk_widget_set_tooltip_text (row, tooltip);
++		g_free (tooltip);
++
++		hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
++		gtk_container_add (GTK_CONTAINER (row), hbox);
++
++		widget = gtk_image_new_from_icon_name (bundles[ii].icon_name, GTK_ICON_SIZE_BUTTON);
++		gtk_widget_set_size_request (widget, 32, -1);
++		add_class (widget, "dx-bundle-icon");
++		gtk_box_pack_start (GTK_BOX (hbox), widget, FALSE, FALSE, 0);
++
++		text_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
++		gtk_widget_set_valign (text_box, GTK_ALIGN_CENTER);
++		gtk_box_pack_start (GTK_BOX (hbox), text_box, TRUE, TRUE, 0);
++
++		line = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++		gtk_box_pack_start (GTK_BOX (text_box), line, FALSE, FALSE, 0);
++
++		widget = gtk_label_new (_(bundles[ii].name));
++		gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++		add_class (widget, "dx-bundle-name");
++		gtk_box_pack_start (GTK_BOX (line), widget, FALSE, FALSE, 0);
++
++		/* The count sits at the end, beside the chevron (packed below). */
++		widget = gtk_label_new ("");
++		add_class (widget, "dx-bundle-count");
++		gtk_widget_set_no_show_all (widget, TRUE);
++		gtk_widget_set_valign (widget, GTK_ALIGN_CENTER);
++		hd->bundle_count[ii] = widget;
++
++		widget = gtk_label_new ("");
++		gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++		gtk_label_set_ellipsize (GTK_LABEL (widget), PANGO_ELLIPSIZE_END);
++		add_class (widget, "dx-bundle-senders");
++		gtk_box_pack_start (GTK_BOX (text_box), widget, FALSE, FALSE, 0);
++		hd->bundle_senders[ii] = widget;
++
++		widget = gtk_image_new_from_icon_name ("go-next-symbolic", GTK_ICON_SIZE_MENU);
++		add_class (widget, "dx-bundle-chevron");
++		gtk_box_pack_end (GTK_BOX (hbox), widget, FALSE, FALSE, 0);
++
++		gtk_box_pack_end (GTK_BOX (hbox), hd->bundle_count[ii], FALSE, FALSE, 0);
++
++		gtk_container_add (GTK_CONTAINER (list), row);
+ 	}
+ 
++	gtk_widget_show_all (list);
++
++	hd->bundles_activated_id = g_signal_connect (list, "row-activated",
++		G_CALLBACK (bundle_activated_cb), hd);
++
++	return box;
++}
++
++GtkWidget *
++e_mail_list_header_new (EMailReader *reader)
++{
++	HeaderData *hd;
++	GtkWidget *box;
++	GtkWidget *widget;
++
++	g_return_val_if_fail (E_IS_MAIL_READER (reader), NULL);
++
++	hd = g_new0 (HeaderData, 1);
++	hd->reader = g_object_ref (reader);
++	hd->settings = e_util_ref_settings ("org.gnome.evolution.mail");
++	hd->category = E_MAIL_CATEGORY_PRIMARY;
++
++	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++	gtk_widget_set_name (box, "dx-list-header");
++	add_class (box, "dx-list-header");
++	g_object_set_data_full (G_OBJECT (box), "dx-list-header-data", hd, header_data_free);
++
++	hd->tabs_box = create_tabs (hd);
++	gtk_widget_set_no_show_all (hd->tabs_box, TRUE);
++	gtk_box_pack_start (GTK_BOX (box), hd->tabs_box, FALSE, FALSE, 0);
++
++	widget = create_section_row (hd);
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++
++	hd->bundles_box = g_object_ref_sink (create_bundles (hd));
++
++	/* no_show_all leaves the tabs box, the People label, the count
++	 * pills and the bundles to header_update_visibility() and the
++	 * summary; show_all() skips those widgets, so show the tabs here. */
+ 	gtk_widget_show_all (box);
++	{
++		guint ii;
+ 
+-	update_folder (hd);
+-	update_count (hd);
++		for (ii = 0; ii < E_MAIL_N_CATEGORIES; ii++)
++			gtk_widget_show_all (hd->tabs[ii]);
++	}
++
++	hd->folder_loaded_id = g_signal_connect (reader, "folder-loaded",
++		G_CALLBACK (folder_loaded_cb), hd);
++	hd->overrides_changed_id = g_signal_connect (hd->settings,
++		"changed::" E_MAIL_CATEGORY_OVERRIDES_KEY,
++		G_CALLBACK (overrides_changed_cb), hd);
++
++	folder_loaded_cb (reader, hd);
+ 
+ 	return box;
+ }
++
++/**
++ * e_mail_list_header_get_bundles:
++ * @header: a widget from e_mail_list_header_new()
++ *
++ * Returns: (transfer none): the Bundles box, for the caller to pack
++ *    below the message list. It shows itself on the Primary tab.
++ **/
++GtkWidget *
++e_mail_list_header_get_bundles (GtkWidget *header)
++{
++	HeaderData *hd;
++
++	g_return_val_if_fail (GTK_IS_WIDGET (header), NULL);
++
++	hd = g_object_get_data (G_OBJECT (header), "dx-list-header-data");
++	g_return_val_if_fail (hd != NULL, NULL);
++
++	return hd->bundles_box;
++}
+diff --git a/src/mail/e-mail-list-header.h b/src/mail/e-mail-list-header.h
+index b4e4cd91a2c45dd912e2ee6357422514de3c01cc..a9bb496d6ca7c0d52a3b42619184033243094d57 100644
+--- a/src/mail/e-mail-list-header.h
++++ b/src/mail/e-mail-list-header.h
+@@ -14,6 +14,8 @@
+ G_BEGIN_DECLS
+ 
+ GtkWidget *	e_mail_list_header_new	(EMailReader *reader);
++GtkWidget *	e_mail_list_header_get_bundles
++					(GtkWidget *header);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index 83981961ea52c984313a059db1ff6305fb0528ff..9f68c49905f8cd53fabe88146f2f8214f15a560d 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -1293,6 +1293,10 @@ mail_paned_view_constructed (GObject *object)
+ 
+ 		gtk_box_pack_start (GTK_BOX (self->priv->list_column), header, FALSE, FALSE, 0);
+ 		gtk_box_reorder_child (GTK_BOX (self->priv->list_column), header, 0);
++
++		/* Bundles below the list; the header shows them on Primary. */
++		gtk_box_pack_end (GTK_BOX (self->priv->list_column),
++			e_mail_list_header_get_bundles (header), FALSE, FALSE, 0);
+ 	}
+ 	gtk_widget_show (widget);
+ 

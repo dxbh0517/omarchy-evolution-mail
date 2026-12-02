@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:14:13 -0500
+Subject: [PATCH] =?UTF-8?q?mail:=20reader=20toolbar=20Reply=20=C2=B7=20Rep?=
+ =?UTF-8?q?ly=20All=20=C2=B7=20Label=20=C2=B7=20Move=20=C2=B7=20Trash=20?=
+ =?UTF-8?q?=C2=B7=20Mark=20=C2=B7=20=E2=8B=AE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A new toolbar, dx-reader-toolbar, replaces the preview toolbar: labelled
+Reply, Reply All, Move and Trash buttons bound to the stock actions, an
+icon-only Label menu, a Mark menu (read, important, junk, follow-up) and a
+right-aligned ⋮ menu with the rest (forward, archive, print, previous,
+next...), as in the mockups. The toolbar customizer follows the new id.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (reader toolbar matches the mockups)
+Patch-Name: mail-reader-toolbar
+---
+ src/modules/mail/e-mail-shell-view-actions.c | 106 +++++++++++++
+ src/modules/mail/e-mail-shell-view.c         | 153 ++++++++++++++++++-
+ 2 files changed, 256 insertions(+), 3 deletions(-)
+
+diff --git a/src/modules/mail/e-mail-shell-view-actions.c b/src/modules/mail/e-mail-shell-view-actions.c
+index d9bbf4dd04fe6b4d3e11feaa3db5c2a67f4100fc..346de2ef3264343d97007d2aa380085c09cc0a1a 100644
+--- a/src/modules/mail/e-mail-shell-view-actions.c
++++ b/src/modules/mail/e-mail-shell-view-actions.c
+@@ -2019,6 +2019,110 @@ e_mail_shell_view_actions_init (EMailShellView *mail_shell_view)
+ 		  NULL, MAIL_SCOPE_CURRENT_FOLDER_AND_SUBFOLDERS }
+ 	};
+ 
++	/* The reader toolbar above the message: short labelled buttons for
++	   the common actions and menus for labels, marks and the rest. The
++	   items are built by e_mail_shell_view_ui_manager_create_item_cb(). */
++	static const EUIActionEntry dx_reader_entries[] = {
++
++		{ "EMailShellView::dx-reader-reply",
++		  "mail-reply-sender-symbolic",
++		  N_("Reply"),
++		  NULL,
++		  N_("Reply to the sender of this message"),
++		  NULL, NULL, NULL, NULL },
++
++		{ "EMailShellView::dx-reader-reply-all",
++		  "mail-reply-all-symbolic",
++		  N_("Reply All"),
++		  NULL,
++		  N_("Compose a reply to all the recipients of the selected message"),
++		  NULL, NULL, NULL, NULL },
++
++		{ "EMailShellView::dx-reader-label",
++		  "tag-symbolic",
++		  N_("Label"),
++		  NULL,
++		  N_("Label the selected messages"),
++		  NULL, NULL, NULL, NULL },
++
++		{ "EMailShellView::dx-reader-move",
++		  "folder-symbolic",
++		  N_("Move"),
++		  NULL,
++		  N_("Move selected messages to another folder"),
++		  NULL, NULL, NULL, NULL },
++
++		{ "EMailShellView::dx-reader-trash",
++		  "user-trash-symbolic",
++		  N_("Trash"),
++		  NULL,
++		  N_("Mark the selected messages for deletion"),
++		  NULL, NULL, NULL, NULL },
++
++		{ "EMailShellView::dx-reader-mark",
++		  "checkbox-symbolic",
++		  N_("Mark"),
++		  NULL,
++		  N_("Mark the selected messages as read, unread, important or junk"),
++		  NULL, NULL, NULL, NULL },
++
++		{ "EMailShellView::dx-reader-more",
++		  "view-more-symbolic",
++		  N_("More"),
++		  NULL,
++		  N_("More actions for the selected messages"),
++		  NULL, NULL, NULL, NULL }
++	};
++
++	static const gchar *dx_reader_eui =
++		"<eui>"
++		  "<toolbar id='dx-reader-toolbar'>"
++		    "<item action='EMailShellView::dx-reader-reply'/>"
++		    "<item action='EMailShellView::dx-reader-reply-all'/>"
++		    "<item action='EMailShellView::dx-reader-label'/>"
++		    "<item action='EMailShellView::dx-reader-move'/>"
++		    "<item action='EMailShellView::dx-reader-trash'/>"
++		    "<item action='EMailShellView::dx-reader-mark'/>"
++		    "<item action='EMailShellView::dx-reader-more'/>"
++		  "</toolbar>"
++		  "<menu id='dx-reader-label-menu' is-popup='true'>"
++		    "<item action='mail-label-none'/>"
++		    "<separator/>"
++		    "<item action='EMailReader::mail-label-actions'/>"
++		    "<separator/>"
++		    "<item action='mail-label-new'/>"
++		  "</menu>"
++		  "<menu id='dx-reader-mark-menu' is-popup='true'>"
++		    "<item action='mail-mark-read'/>"
++		    "<item action='mail-mark-unread'/>"
++		    "<separator/>"
++		    "<item action='mail-mark-important'/>"
++		    "<item action='mail-mark-unimportant'/>"
++		    "<separator/>"
++		    "<item action='mail-mark-junk'/>"
++		    "<item action='mail-mark-notjunk'/>"
++		    "<separator/>"
++		    "<item action='mail-flag-for-followup'/>"
++		  "</menu>"
++		  "<menu id='dx-reader-more-menu' is-popup='true'>"
++		    "<item action='mail-forward'/>"
++		    "<item action='mail-reply-list'/>"
++		    "<item action='mail-redirect'/>"
++		    "<separator/>"
++		    "<item action='mail-mark-junk'/>"
++		    "<item action='mail-mark-notjunk'/>"
++		    "<item action='mail-archive'/>"
++		    "<separator/>"
++		    "<item action='mail-load-images'/>"
++		    "<item action='mail-print'/>"
++		    "<item action='mail-save-as'/>"
++		    "<item action='mail-show-source'/>"
++		    "<separator/>"
++		    "<item action='mail-previous'/>"
++		    "<item action='mail-next'/>"
++		  "</menu>"
++		"</eui>";
++
+ 	EShellView *shell_view;
+ 	EShellWindow *shell_window;
+ 	EShellBackend *shell_backend;
+@@ -2051,6 +2155,8 @@ e_mail_shell_view_actions_init (EMailShellView *mail_shell_view)
+ 		mail_search_entries, G_N_ELEMENTS (mail_search_entries), mail_shell_view);
+ 	e_ui_manager_add_actions_enum (ui_manager, "mail", NULL,
+ 		mail_scope_entries, G_N_ELEMENTS (mail_scope_entries), mail_shell_view);
++	e_ui_manager_add_actions_with_eui_data (ui_manager, "mail", NULL,
++		dx_reader_entries, G_N_ELEMENTS (dx_reader_entries), mail_shell_view, dx_reader_eui);
+ 
+ 	action = e_ui_manager_get_action (ui_manager, "mail-folder-new");
+ 	if (action)
+diff --git a/src/modules/mail/e-mail-shell-view.c b/src/modules/mail/e-mail-shell-view.c
+index a54d97fcbc282f9bc5f74aaf182c26c9a90bac83..383dd83ff5c5fee3b1ed63a7450f5680c59db0e4 100644
+--- a/src/modules/mail/e-mail-shell-view.c
++++ b/src/modules/mail/e-mail-shell-view.c
+@@ -644,14 +644,19 @@ mail_shell_view_constructed (GObject *object)
+ 
+ 	customizer = e_ui_manager_get_customizer (ui_manager);
+ 
+-	ui_item = e_ui_manager_create_item (ui_manager, "mail-preview-toolbar");
++	/* The reader toolbar replaces the stock "mail-preview-toolbar";
++	   see e_mail_shell_view_actions_init() for its definition. */
++	ui_item = e_ui_manager_create_item (ui_manager, "dx-reader-toolbar");
+ 	e_util_setup_toolbar_icon_size (GTK_TOOLBAR (ui_item), GTK_ICON_SIZE_SMALL_TOOLBAR);
++	gtk_toolbar_set_style (GTK_TOOLBAR (ui_item), GTK_TOOLBAR_BOTH_HORIZ);
++	gtk_widget_set_name (GTK_WIDGET (ui_item), "dx-reader-toolbar");
++	gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (ui_item)), "dx-reader-toolbar");
+ 	e_mail_paned_view_take_preview_toolbar (E_MAIL_PANED_VIEW (e_mail_shell_content_get_mail_view (self->priv->mail_shell_content)), GTK_WIDGET (ui_item));
+ 
+-	e_ui_customizer_util_attach_toolbar_context_menu (GTK_WIDGET (ui_item), "mail-preview-toolbar",
++	e_ui_customizer_util_attach_toolbar_context_menu (GTK_WIDGET (ui_item), "dx-reader-toolbar",
+ 		mail_shell_view_customize_toolbar_activate_cb, self);
+ 
+-	e_ui_customizer_register (customizer, "mail-preview-toolbar", _("Preview Toolbar"));
++	e_ui_customizer_register (customizer, "dx-reader-toolbar", _("Preview Toolbar"));
+ 	e_ui_customizer_register (customizer, "mail-preview-popup", _("Preview Context Menu"));
+ 	e_ui_customizer_register (customizer, "mail-folder-popup", _("Folder Context Menu"));
+ 	e_ui_customizer_register (customizer, "mail-message-popup", _("Message Context Menu"));
+@@ -1820,6 +1825,142 @@ mail_shell_view_update_actions (EShellView *shell_view)
+ 	e_ui_action_set_sensitive (action, sensitive);
+ }
+ 
++static GtkWidget *
++mail_shell_view_dx_reader_image_new (const gchar *icon_name)
++{
++	const gchar *names[3] = { icon_name, NULL, NULL };
++	GtkWidget *image;
++	GIcon *icon;
++
++	/* Not every icon theme ships a tag icon */
++	if (g_strcmp0 (icon_name, "tag-symbolic") == 0)
++		names[1] = "bookmark-new-symbolic";
++
++	icon = g_themed_icon_new_from_names ((gchar **) names, -1);
++	image = gtk_image_new_from_gicon (icon, GTK_ICON_SIZE_SMALL_TOOLBAR);
++	gtk_widget_show (image);
++	g_object_unref (icon);
++
++	return image;
++}
++
++/* Builds the items of the "dx-reader-toolbar": plain buttons which activate
++   an existing reader action (so they follow its sensitivity), or buttons
++   which open one of the "dx-reader-*-menu" menus. */
++static GObject *
++mail_shell_view_dx_reader_create_item (EUIManager *ui_manager,
++				       EUIAction *action,
++				       const gchar *key)
++{
++	static const struct {
++		const gchar *key;
++		const gchar *target; /* an action name, or a menu ID */
++		gboolean is_menu;
++		gboolean show_label;
++	} items[] = {
++		{ "reply", "mail-reply-sender", FALSE, TRUE },
++		{ "reply-all", "mail-reply-all", FALSE, TRUE },
++		{ "label", "dx-reader-label-menu", TRUE, FALSE },
++		{ "move", "mail-move", FALSE, TRUE },
++		{ "trash", "mail-delete", FALSE, TRUE },
++		{ "mark", "dx-reader-mark-menu", TRUE, TRUE },
++		{ "more", "dx-reader-more-menu", TRUE, FALSE }
++	};
++	GtkToolItem *tool_item;
++	GtkWidget *button, *box, *image;
++	EUIAction *sensitivity_action;
++	GObject *menu_model;
++	const gchar *label;
++	guint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (items); ii++) {
++		if (g_strcmp0 (items[ii].key, key) == 0)
++			break;
++	}
++
++	if (ii == G_N_ELEMENTS (items))
++		return NULL;
++
++	label = e_ui_action_get_label (action);
++	image = mail_shell_view_dx_reader_image_new (e_ui_action_get_icon_name (action));
++
++	if (!items[ii].is_menu) {
++		EUIAction *target_action;
++		gchar *action_name;
++
++		target_action = e_ui_manager_get_action (ui_manager, items[ii].target);
++		if (!target_action)
++			return NULL;
++
++		tool_item = gtk_tool_button_new (image, label);
++		gtk_tool_item_set_is_important (tool_item, items[ii].show_label);
++		gtk_tool_item_set_tooltip_text (tool_item, e_ui_action_get_tooltip (action));
++
++		/* GtkActionable keeps the button's sensitivity in sync with the action */
++		action_name = g_strconcat (e_ui_action_get_map_name (target_action), ".", items[ii].target, NULL);
++		gtk_actionable_set_action_name (GTK_ACTIONABLE (tool_item), action_name);
++		g_free (action_name);
++
++		gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (tool_item)), "dx-reader-toolbar-button");
++		gtk_widget_show (GTK_WIDGET (tool_item));
++
++		return G_OBJECT (tool_item);
++	}
++
++	menu_model = e_ui_manager_create_item (ui_manager, items[ii].target);
++	if (!G_IS_MENU_MODEL (menu_model)) {
++		g_clear_object (&menu_model);
++		return NULL;
++	}
++
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++	gtk_box_pack_start (GTK_BOX (box), image, FALSE, FALSE, 0);
++
++	if (items[ii].show_label) {
++		GtkWidget *widget;
++
++		widget = gtk_label_new (label);
++		gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++	}
++
++	gtk_widget_show_all (box);
++
++	button = gtk_menu_button_new ();
++	gtk_menu_button_set_use_popover (GTK_MENU_BUTTON (button), FALSE);
++	gtk_menu_button_set_menu_model (GTK_MENU_BUTTON (button), G_MENU_MODEL (menu_model));
++	gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++	gtk_widget_set_focus_on_click (button, FALSE);
++	gtk_widget_set_tooltip_text (button, e_ui_action_get_tooltip (action));
++	gtk_container_add (GTK_CONTAINER (button), box);
++	gtk_style_context_add_class (gtk_widget_get_style_context (button), "flat");
++	gtk_style_context_add_class (gtk_widget_get_style_context (button), "dx-reader-toolbar-button");
++	gtk_widget_show (button);
++
++	g_object_unref (menu_model);
++
++	tool_item = gtk_tool_item_new ();
++	gtk_container_add (GTK_CONTAINER (tool_item), button);
++
++	if (g_strcmp0 (key, "more") == 0) {
++		/* the overflow menu sits at the far end of the toolbar */
++		gtk_tool_item_set_expand (tool_item, TRUE);
++		gtk_widget_set_halign (button, GTK_ALIGN_END);
++	} else {
++		/* labels and marks apply to the selected messages */
++		sensitivity_action = e_ui_manager_get_action (ui_manager, "mail-flag-for-followup");
++		if (sensitivity_action) {
++			e_binding_bind_property (
++				sensitivity_action, "enabled",
++				button, "sensitive",
++				G_BINDING_SYNC_CREATE);
++		}
++	}
++
++	gtk_widget_show (GTK_WIDGET (tool_item));
++
++	return G_OBJECT (tool_item);
++}
++
+ static gboolean
+ e_mail_shell_view_ui_manager_create_item_cb (EUIManager *ui_manager,
+ 					     EUIElement *elem,
+@@ -1843,6 +1984,12 @@ e_mail_shell_view_ui_manager_create_item_cb (EUIManager *ui_manager,
+ 	if (is_action ("EMailShellView::mail-send-receive")) {
+ 		EUIAction *button_action = e_ui_manager_get_action (ui_manager, "mail-send-receive");
+ 		*out_item = e_ui_manager_create_item_from_menu_model (ui_manager, elem, button_action, for_kind, G_MENU_MODEL (self->priv->send_receive_menu));
++	} else if (for_kind == E_UI_ELEMENT_KIND_TOOLBAR &&
++		   g_str_has_prefix (name, "EMailShellView::dx-reader-")) {
++		*out_item = mail_shell_view_dx_reader_create_item (ui_manager, action,
++			name + strlen ("EMailShellView::dx-reader-"));
++		if (!*out_item)
++			g_warning ("%s: Cannot create toolbar item '%s'", G_STRFUNC, name);
+ 	} else if (for_kind == E_UI_ELEMENT_KIND_MENU) {
+ 		g_warning ("%s: Unhandled menu action '%s'", G_STRFUNC, name);
+ 	} else if (for_kind == E_UI_ELEMENT_KIND_TOOLBAR) {

@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 02:03:05 -0500
+Subject: [PATCH] message-list: strip markup from body previews
+
+Some senders put HTML in the text/plain part, so the stored preview can
+begin with tags such as <div class=...>. Drop complete tags and fold
+whitespace before a row shows the preview.
+
+Upstream-Status: Pending [general fix, worth proposing upstream]
+Covers: DESIGN.md A4 (three-line rows show readable previews)
+Patch-Name: message-list-clean-preview
+---
+ src/mail/message-list.c | 53 ++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 50 insertions(+), 3 deletions(-)
+
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 3df61a3353a1e9366f0644d850149cfe02d3c608..8a548f42f6d3f580d183b0a16a6559795295ec43 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -1756,6 +1756,53 @@ get_trimmed_subject (CamelMessageInfo *info,
+ 	return subject;
+ }
+ 
++/* Some senders put HTML in the text/plain part, so the stored body preview
++ * can start with markup. Drop complete <...> tags and fold runs of
++ * whitespace: a row shows words, never markup. Returns a new string. */
++static gchar *
++message_list_clean_preview (const gchar *preview)
++{
++	GString *out;
++	const gchar *p;
++	gboolean space = FALSE;
++
++	if (!preview || !*preview)
++		return NULL;
++
++	out = g_string_sized_new (strlen (preview));
++
++	for (p = preview; *p; p = g_utf8_next_char (p)) {
++		gunichar c = g_utf8_get_char (p);
++
++		if (c == '<') {
++			const gchar *end = strchr (p, '>');
++
++			if (end) {
++				p = end;
++				space = TRUE;
++				continue;
++			}
++		}
++
++		if (g_unichar_isspace (c)) {
++			space = TRUE;
++			continue;
++		}
++
++		if (space && out->len > 0)
++			g_string_append_c (out, ' ');
++		space = FALSE;
++		g_string_append_unichar (out, c);
++	}
++
++	if (!out->len) {
++		g_string_free (out, TRUE);
++		return NULL;
++	}
++
++	return g_string_free (out, FALSE);
++}
++
+ static gpointer
+ ml_tree_value_at_ex (ETreeModel *etm,
+                      GNode *node,
+@@ -2157,16 +2204,16 @@ ml_tree_value_at_ex (ETreeModel *etm,
+ 		return NULL;
+ 	}
+ 	case COL_BODY_PREVIEW: {
+-		return camel_message_info_dup_preview (msg_info);
++		return message_list_clean_preview (camel_message_info_get_preview (msg_info));
+ 	}
+ 	case COL_SUBJECT_WITH_BODY_PREVIEW: {
+ 		const gchar *subject = camel_message_info_get_subject (msg_info);
+-		const gchar *preview = camel_message_info_get_preview (msg_info);
++		g_autofree gchar *preview = message_list_clean_preview (camel_message_info_get_preview (msg_info));
+ 
+ 		if (!subject)
+ 			subject = "";
+ 
+-		if (preview && *preview) {
++		if (preview) {
+ 			#define PREVIEW_PART_MARKUP "<span size='x-small'>%s</span>"
+ 
+ 			if (gtk_widget_get_direction (GTK_WIDGET (message_list)) == GTK_TEXT_DIR_RTL)
