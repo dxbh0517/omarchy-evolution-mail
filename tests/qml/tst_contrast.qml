@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
-import "../../plugin/Contrast.js" as Contrast
-import "../../plugin/Format.js" as Format
+import "../../Contrast.js" as Contrast
+import "../../Format.js" as Format
 
 TestCase {
   name: "Contrast"

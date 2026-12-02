@@ -3,7 +3,7 @@
 # folder changes (plugin removed with rm -rf, or renamed to .<id>.bak.*).
 # The reaper re-checks after a debounce, so updates never tear down.
 [Unit]
-Description=Watch for removal of the dxbh.evolution-mail Omarchy plugin
+Description=Watch for removal of the io.github.dxbh0517.evolution-mail Omarchy plugin
 
 [Path]
 PathChanged=@PLUGINS_PARENT@

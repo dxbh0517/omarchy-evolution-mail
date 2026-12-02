@@ -5,9 +5,8 @@
 // Service's gsettings monitor brings changes made in Evolution back here.
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.Commons
 import qs.Commons as Commons
-import qs.Ui
+import qs.Ui as Ui
 import "Contrast.js" as Contrast
 import "StateModel.js" as StateModel
 
@@ -27,9 +26,9 @@ Column {
     ? Contrast.normalizeHex(pref("accent-custom", ""))
     : Contrast.normalizeHex(String(Commons.Color.accent))
 
-  spacing: Style.spacing.xxl
+  spacing: Commons.Style.spacing.xxl
 
-  component SectionLabel: PanelSectionHeader {
+  component SectionLabel: Ui.PanelSectionHeader {
     width: parent ? parent.width : 0
   }
 
@@ -50,10 +49,10 @@ Column {
       textFormat: Text.PlainText
       elide: Text.ElideRight
       color: Commons.Color.foreground
-      font.family: Style.font.family
-      font.pixelSize: Style.font.body
+      font.family: Commons.Style.font.family
+      font.pixelSize: Commons.Style.font.body
     }
-    ToggleSwitch {
+    Ui.ToggleSwitch {
       id: toggle
       objectName: "toggle_" + sw.key
       anchors.right: parent.right
@@ -76,15 +75,15 @@ Column {
   // ---- Accent
   SectionLabel { text: "Accent" }
   Row {
-    spacing: Style.spacing.lg
-    Button {
+    spacing: Commons.Style.spacing.lg
+    Ui.Button {
       objectName: "accentOmarchy"
       text: "Omarchy"
       bordered: true
       selected: !root.customAccent
       onClicked: root.set("accent-source", "omarchy")
     }
-    Button {
+    Ui.Button {
       objectName: "accentCustom"
       text: "Custom"
       bordered: true
@@ -94,23 +93,23 @@ Column {
     Rectangle {
       objectName: "accentSwatch"
       anchors.verticalCenter: parent.verticalCenter
-      width: Style.spacing.controlHeight
+      width: Commons.Style.spacing.controlHeight
       height: width
-      radius: Style.cornerRadius
+      radius: Commons.Style.cornerRadius
       color: root.accentHex !== "" ? root.accentHex : "transparent"
       border.width: 1
-      border.color: Style.normalBorderColor
+      border.color: Commons.Style.normalBorderColor
       Text {
         anchors.centerIn: parent
         text: "Aa"
         textFormat: Text.PlainText
         color: Contrast.textOn(root.accentHex)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
+        font.family: Commons.Style.font.family
+        font.pixelSize: Commons.Style.font.caption
       }
     }
   }
-  TextField {
+  Ui.TextField {
     id: accentField
     objectName: "accentField"
     visible: root.customAccent
@@ -126,23 +125,23 @@ Column {
     text: "Use a hex colour like #0068d6."
     textFormat: Text.PlainText
     color: Commons.Color.urgent
-    font.family: Style.font.family
-    font.pixelSize: Style.font.bodySmall
+    font.family: Commons.Style.font.family
+    font.pixelSize: Commons.Style.font.bodySmall
   }
 
   // ---- Fonts
   SectionLabel { text: "Fonts" }
-  TextField {
+  Ui.TextField {
     objectName: "uiFontField"
     width: parent.width
     placeholderText: "Interface: system sans"
     text: root.pref("ui-font", "")
     onEditingFinished: if (text !== root.pref("ui-font", "")) root.set("ui-font", text.trim())
   }
-  TextField {
+  Ui.TextField {
     objectName: "monoFontField"
     width: parent.width
-    placeholderText: "Monospace: " + root.pref("omarchy-mono-font", Style.font.family)
+    placeholderText: "Monospace: " + root.pref("omarchy-mono-font", Commons.Style.font.family)
     text: root.pref("mono-font", "")
     onEditingFinished: if (text !== root.pref("mono-font", "")) root.set("mono-font", text.trim())
   }
@@ -159,7 +158,7 @@ Column {
     text: "Do Not Disturb is on. Omarchy holds the banners; the sound follows the switch above."
     textFormat: Text.PlainText
     color: Commons.Color.muted
-    font.family: Style.font.family
-    font.pixelSize: Style.font.bodySmall
+    font.family: Commons.Style.font.family
+    font.pixelSize: Commons.Style.font.bodySmall
   }
 }

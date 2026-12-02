@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
-import "../../plugin" as Mail
+import "../.." as Mail
 
 TestCase {
   id: tc

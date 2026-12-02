@@ -4,10 +4,8 @@
 // While building (DESIGN C2): the current step and, when the build reports
 // it, a determinate bar. Never a spinner on its own.
 import QtQuick
-import qs.Commons
 import qs.Commons as Commons
-import qs.Ui
-
+import qs.Ui as Ui
 Column {
   id: root
   property var service: null
@@ -15,7 +13,7 @@ Column {
   readonly property bool building: service ? service.installState === "building" : false
   readonly property var progress: service ? service.buildProgress : ({ step: "", fraction: -1, done: 0, total: 0 })
 
-  spacing: Style.spacing.xxl
+  spacing: Commons.Style.spacing.xxl
 
   Text {
     objectName: "setupConsent"
@@ -24,8 +22,8 @@ Column {
     wrapMode: Text.Wrap
     textFormat: Text.PlainText
     color: Commons.Color.foreground
-    font.family: Style.font.family
-    font.pixelSize: Style.font.body
+    font.family: Commons.Style.font.family
+    font.pixelSize: Commons.Style.font.body
     lineHeight: 1.15
     text: "Setup builds GNOME Evolution 3.62.2 and its data server into your home folder. "
       + "It downloads about 25 MB of verified source, uses about 1.5 GB of disk and takes "
@@ -33,7 +31,7 @@ Column {
       + "Nothing is written to /usr, and removing the plugin removes the build."
   }
 
-  Button {
+  Ui.Button {
     objectName: "setupButton"
     visible: !root.building
     text: "Set up Mail"
@@ -50,8 +48,8 @@ Column {
     wrapMode: Text.Wrap
     textFormat: Text.PlainText
     color: Commons.Color.foreground
-    font.family: Style.font.family
-    font.pixelSize: Style.font.body
+    font.family: Commons.Style.font.family
+    font.pixelSize: Commons.Style.font.body
     text: root.progress.step !== "" ? root.progress.step : "Starting setup in a terminal…"
   }
 
@@ -60,9 +58,9 @@ Column {
     objectName: "buildBar"
     visible: root.building && root.progress.fraction >= 0
     width: parent.width
-    height: Style.space(4)
+    height: Commons.Style.space(4)
     radius: height / 2
-    color: Style.normalFill
+    color: Commons.Style.normalFill
 
     Rectangle {
       width: parent.width * Math.max(0, root.progress.fraction)
@@ -70,7 +68,7 @@ Column {
       radius: parent.radius
       color: Commons.Color.accent
       Behavior on width {
-        NumberAnimation { duration: Style.duration(120) }
+        NumberAnimation { duration: Commons.Style.duration(120) }
       }
     }
   }
@@ -81,8 +79,8 @@ Column {
     wrapMode: Text.Wrap
     textFormat: Text.PlainText
     color: Commons.Color.muted
-    font.family: Style.font.family
-    font.pixelSize: Style.font.bodySmall
+    font.family: Commons.Style.font.family
+    font.pixelSize: Commons.Style.font.bodySmall
     text: (root.progress.total > 0 ? root.progress.done + " of " + root.progress.total + " build steps. " : "")
       + "You can close this panel; the terminal keeps going."
   }

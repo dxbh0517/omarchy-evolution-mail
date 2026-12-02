@@ -4,7 +4,7 @@
 // panel show:
 //   - state.json (FileView, watched) → unreadTotal / accounts / recent
 //   - `evolution-mail-ctl status --json` → installed / running
-//   - the panel-run bootstrap (plugin/bootstrap-run.sh) → building / error
+//   - the panel-run bootstrap (bootstrap-run.sh) → building / error
 //   - `gsettings monitor org.dxbh.EvolutionMail` → prefs
 //   - mirrors Omarchy accent, mono font and color-scheme into prefs
 //   - IpcHandler target "dxbh-evolution-mail" (docs/CONTRACT.md)
@@ -12,7 +12,6 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import qs.Commons
 import qs.Commons as Commons
 import "StateModel.js" as StateModel
 import "Format.js" as Format
@@ -27,19 +26,20 @@ Item {
   property var shell: null
   property var manifest: null
 
-  readonly property string pluginId: "dxbh.evolution-mail"
+  readonly property string pluginId: "io.github.dxbh0517.evolution-mail"
   readonly property string ipcTarget: "dxbh-evolution-mail"
   readonly property string schemaId: "org.dxbh.EvolutionMail"
 
   // ---- Paths (overridable so tests and hermetic sessions can point elsewhere)
   readonly property string home: Quickshell.env("HOME") || ""
+  // The entry points sit at the plugin folder's root.
   property string pluginDir: {
-    var url = Qt.resolvedUrl("..").toString()
+    var url = Qt.resolvedUrl(".").toString()
     url = url.indexOf("file://") === 0 ? url.substring(7) : url
     return url.replace(/\/$/, "")
   }
   property string ctlPath: pluginDir + "/bin/evolution-mail-ctl"
-  property string bootstrapScript: pluginDir + "/plugin/bootstrap-run.sh"
+  property string bootstrapScript: pluginDir + "/bootstrap-run.sh"
   property string runtimeDir: {
     var custom = Quickshell.env("DXBH_EVOLUTION_MAIL_STATE_DIR")
     if (custom) return custom
@@ -94,7 +94,7 @@ Item {
 
   // ---- Omarchy sources mirrored into prefs (PLAN §6 "Settings sync")
   readonly property string omarchyAccent: String(Commons.Color.accent)
-  readonly property string omarchyMonoFont: Style.fontFamily
+  readonly property string omarchyMonoFont: Commons.Style.fontFamily
 
   // Notifications DND from the first-party service; the module plays sounds,
   // so this is exposed for the panel only (PLAN §8.M, documented gap).

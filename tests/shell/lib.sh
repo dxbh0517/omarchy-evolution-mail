@@ -33,10 +33,10 @@ t_cleanup() {
   return 0
 }
 
-# Copy the plugin files into $T_ROOT/plugins/dxbh.evolution-mail so tests can
+# Copy the plugin files into $T_ROOT/plugins/io.github.dxbh0517.evolution-mail so tests can
 # delete or rename "the plugin folder" freely. Prints the copy's path.
 t_plugin_copy() {
-  local dest="$T_ROOT/plugins/dxbh.evolution-mail" d
+  local dest="$T_ROOT/plugins/io.github.dxbh0517.evolution-mail" d
   mkdir -p "$dest"
   for d in bin lib data upstream manifest.json; do
     [[ -e "$T_REPO/$d" ]] && cp -a "$T_REPO/$d" "$dest/"

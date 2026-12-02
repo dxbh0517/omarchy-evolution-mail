@@ -125,16 +125,21 @@ dx_installed_versions() {
 # ---------------------------------------------------------------------------
 # Build
 
-# _dx_fresh_flag BDIR PREFIX — prints --fresh when BDIR was configured for
-# another install prefix. CMake caches pkg-config results (EDS include and
-# library dirs, Evolution's libdir) on first configure; reusing that cache
-# for a new lockhash links the new prefix against the old one, e.g. a module
-# RUNPATH that loads the previous build's libevolution-mail.so.
+# _dx_fresh_flag BDIR PREFIX SRC — prints --fresh when BDIR was configured
+# for another install prefix or from another source folder. CMake caches
+# pkg-config results (EDS include and library dirs, Evolution's libdir) on
+# first configure; reusing that cache for a new lockhash links the new prefix
+# against the old one, e.g. a module RUNPATH that loads the previous build's
+# libevolution-mail.so. A cache from another source folder (the plugin was
+# moved or renamed) refuses to configure at all.
 _dx_fresh_flag() {
-  local cache="$1/CMakeCache.txt" old
+  local cache="$1/CMakeCache.txt" old src
   [[ -f "$cache" ]] || return 0
   old="$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' "$cache")"
-  [[ "$old" == "$2" ]] || printf '%s\n' --fresh
+  src="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$cache")"
+  if [[ "$old" != "$2" || ( -n "$3" && "$src" != "$3" ) ]]; then
+    printf '%s\n' --fresh
+  fi
 }
 
 _dx_cmake_component() {
@@ -165,7 +170,7 @@ _dx_cmake_component() {
   fi
   dx_info "configure $c"
   # shellcheck disable=SC2046 # empty or one word
-  cmake $(_dx_fresh_flag "$bdir" "$prefix") -S "$src" -B "$bdir" "${flags[@]}" || return 1
+  cmake $(_dx_fresh_flag "$bdir" "$prefix" "$src") -S "$src" -B "$bdir" "${flags[@]}" || return 1
   dx_info "build $c"
   ninja -C "$bdir" -j "$jobs" || return 1
   ninja -C "$bdir" install || return 1
@@ -177,7 +182,7 @@ _dx_build_module() {
   [[ -f "$DX_MODULES_DIR/CMakeLists.txt" ]] || { dx_warn "module sources absent; skipping dxbh-omarchy"; return 0; }
   dx_info "build dxbh-omarchy module"
   # shellcheck disable=SC2046 # empty or one word
-  cmake $(_dx_fresh_flag "$bdir" "$prefix") -S "$DX_MODULES_DIR" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  cmake $(_dx_fresh_flag "$bdir" "$prefix" "$DX_MODULES_DIR") -S "$DX_MODULES_DIR" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     "-DCMAKE_INSTALL_PREFIX=$prefix" "-DCMAKE_INSTALL_RPATH=$prefix/lib" || return 1
   ninja -C "$bdir" -j "$jobs" && ninja -C "$bdir" install
 }

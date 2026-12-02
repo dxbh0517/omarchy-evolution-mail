@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
-import "../../plugin/StateModel.js" as SM
+import "../../StateModel.js" as SM
 
 TestCase {
   name: "StateModel"

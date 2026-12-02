@@ -8,15 +8,14 @@
 // and Style fills; KeyboardPanel supplies the Omarchy popup material.
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.Commons
 import qs.Commons as Commons
-import qs.Ui
+import qs.Ui as Ui
 import "Format.js" as Format
 
-Panel {
+Ui.Panel {
   id: root
-  moduleName: "dxbh.evolution-mail"
-  ipcTarget: "dxbh.evolution-mail"
+  moduleName: "io.github.dxbh0517.evolution-mail"
+  ipcTarget: "io.github.dxbh0517.evolution-mail"
   manageIpc: false
 
   property var anchorItem: null
@@ -64,7 +63,7 @@ Panel {
     onTriggered: root.now = Date.now()
   }
 
-  KeyboardPanel {
+  Ui.KeyboardPanel {
     id: popup
     anchorItem: root.anchorItem
     owner: root.barIdentity
@@ -72,10 +71,10 @@ Panel {
     open: root.opened
     centerOnBar: false
     focusTarget: popup.loadedContent
-    contentWidth: popup.fittedContentWidth(Style.space(360))
+    contentWidth: popup.fittedContentWidth(Commons.Style.space(360))
     contentHeight: popup.fittedContentHeight(popup.loadedContentHeight)
 
-    content: PanelKeyCatcher {
+    content: Ui.PanelKeyCatcher {
       id: keys
       anchors.fill: parent
       implicitHeight: body.implicitHeight
@@ -86,7 +85,7 @@ Panel {
         id: body
         objectName: "panelBody"
         width: parent.width
-        spacing: Style.spacing.panelGap
+        spacing: Commons.Style.spacing.panelGap
 
         // ---- Header
         Item {
@@ -100,18 +99,18 @@ Panel {
             text: Format.glyphFor(root.mailState)
             textFormat: Text.PlainText
             color: root.mailState === "error" ? Commons.Color.urgent : (root.mailState === "unread" ? Commons.Color.accent : root.fg)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.display
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.display
           }
 
           Column {
             id: headerText
             anchors.left: headerGlyph.right
-            anchors.leftMargin: Style.spacing.xxl
+            anchors.leftMargin: Commons.Style.spacing.xxl
             anchors.right: gear.left
-            anchors.rightMargin: Style.spacing.lg
+            anchors.rightMargin: Commons.Style.spacing.lg
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.spacing.xxs
+            spacing: Commons.Style.spacing.xxs
 
             Text {
               objectName: "panelTitle"
@@ -120,8 +119,8 @@ Panel {
               textFormat: Text.PlainText
               elide: Text.ElideRight
               color: root.fg
-              font.family: Style.font.family
-              font.pixelSize: Style.font.heading
+              font.family: Commons.Style.font.family
+              font.pixelSize: Commons.Style.font.heading
               font.bold: true
             }
             Text {
@@ -133,12 +132,12 @@ Panel {
               textFormat: Text.PlainText
               elide: Text.ElideRight
               color: root.muted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.family: Commons.Style.font.family
+              font.pixelSize: Commons.Style.font.bodySmall
             }
           }
 
-          PanelActionButton {
+          Ui.PanelActionButton {
             id: gear
             objectName: "settingsButton"
             anchors.right: parent.right
@@ -163,7 +162,7 @@ Panel {
           objectName: "errorView"
           visible: root.view === "error"
           width: parent.width
-          spacing: Style.spacing.xxl
+          spacing: Commons.Style.spacing.xxl
 
           Text {
             objectName: "errorMessage"
@@ -172,10 +171,10 @@ Panel {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: root.fg
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.body
           }
-          Button {
+          Ui.Button {
             objectName: "recoverButton"
             text: root.service && root.service.error ? root.service.error.actionLabel : ""
             bordered: true
@@ -188,7 +187,7 @@ Panel {
           objectName: "mailView"
           visible: root.view === "mail"
           width: parent.width
-          spacing: Style.spacing.lg
+          spacing: Commons.Style.spacing.lg
 
           Text {
             objectName: "emptyText"
@@ -200,8 +199,8 @@ Panel {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: root.muted
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
+            font.family: Commons.Style.font.family
+            font.pixelSize: Commons.Style.font.body
           }
 
           Repeater {
@@ -214,17 +213,17 @@ Panel {
               required property int index
               objectName: "recentRow" + index
               width: parent ? parent.width : 0
-              height: rowColumn.implicitHeight + Style.spacing.lg * 2
-              radius: Style.cornerRadius
-              color: rowMouse.pressed ? Style.pressedFill : rowMouse.containsMouse ? Style.hoverFill : "transparent"
+              height: rowColumn.implicitHeight + Commons.Style.spacing.lg * 2
+              radius: Commons.Style.cornerRadius
+              color: rowMouse.pressed ? Commons.Style.pressedFill : rowMouse.containsMouse ? Commons.Style.hoverFill : "transparent"
 
               // Unread dot, accent.
               Rectangle {
                 anchors.left: parent.left
-                anchors.leftMargin: Style.spacing.md
+                anchors.leftMargin: Commons.Style.spacing.md
                 anchors.top: parent.top
-                anchors.topMargin: Style.spacing.lg + Style.space(5)
-                width: Style.space(7)
+                anchors.topMargin: Commons.Style.spacing.lg + Commons.Style.space(5)
+                width: Commons.Style.space(7)
                 height: width
                 radius: width / 2
                 color: Commons.Color.accent
@@ -233,11 +232,11 @@ Panel {
               Column {
                 id: rowColumn
                 anchors.left: parent.left
-                anchors.leftMargin: Style.spacing.md + Style.space(7) + Style.spacing.lg
+                anchors.leftMargin: Commons.Style.spacing.md + Commons.Style.space(7) + Commons.Style.spacing.lg
                 anchors.right: parent.right
-                anchors.rightMargin: Style.spacing.md
+                anchors.rightMargin: Commons.Style.spacing.md
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.spacing.xxs
+                spacing: Commons.Style.spacing.xxs
 
                 Item {
                   width: parent.width
@@ -246,13 +245,13 @@ Panel {
                     id: sender
                     anchors.left: parent.left
                     anchors.right: when.left
-                    anchors.rightMargin: Style.spacing.lg
+                    anchors.rightMargin: Commons.Style.spacing.lg
                     text: Format.senderName(row.modelData.from)
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: root.fg
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.body
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.body
                     font.bold: true
                   }
                   Text {
@@ -261,8 +260,8 @@ Panel {
                     text: Format.relativeTime(row.modelData.date, root.now)
                     textFormat: Text.PlainText
                     color: root.muted
-                    font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
+                    font.family: Commons.Style.font.family
+                    font.pixelSize: Commons.Style.font.caption
                   }
                 }
                 Text {
@@ -271,8 +270,8 @@ Panel {
                   textFormat: Text.PlainText
                   elide: Text.ElideRight
                   color: root.muted
-                  font.family: Style.font.family
-                  font.pixelSize: Style.font.bodySmall
+                  font.family: Commons.Style.font.family
+                  font.pixelSize: Commons.Style.font.bodySmall
                 }
               }
 
@@ -288,16 +287,16 @@ Panel {
 
           Row {
             visible: root.service ? root.service.rebuildAvailable === true : false
-            spacing: Style.spacing.lg
+            spacing: Commons.Style.spacing.lg
             Text {
               anchors.verticalCenter: parent.verticalCenter
               text: "A new build is ready."
               textFormat: Text.PlainText
               color: root.muted
-              font.family: Style.font.family
-              font.pixelSize: Style.font.bodySmall
+              font.family: Commons.Style.font.family
+              font.pixelSize: Commons.Style.font.bodySmall
             }
-            Button {
+            Ui.Button {
               text: "Rebuild"
               bordered: true
               onClicked: root.act(function() { return root.service.setup([]) })
@@ -309,16 +308,16 @@ Panel {
         Row {
           objectName: "actionsRow"
           visible: root.view === "mail"
-          spacing: Style.spacing.lg
+          spacing: Commons.Style.spacing.lg
 
-          Button {
+          Ui.Button {
             objectName: "composeButton"
             text: "Compose"
             iconText: "\u{F03EB}"  // nf-md-pencil
             bordered: true
             onClicked: root.act(function() { return root.service.compose() })
           }
-          Button {
+          Ui.Button {
             objectName: "checkMailButton"
             text: "Check Mail"
             iconText: "\u{F0450}"  // nf-md-refresh
@@ -326,7 +325,7 @@ Panel {
             enabled: root.mailState !== "stopped"
             onClicked: root.act(function() { return root.service.checkMail() })
           }
-          Button {
+          Ui.Button {
             objectName: "openMailButton"
             text: "Open Mail"
             iconText: "\u{F01F0}"

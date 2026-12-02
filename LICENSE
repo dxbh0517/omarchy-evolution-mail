@@ -21,7 +21,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 -------------------------------------------------------------------------------
-Scope: this MIT license covers the QML plugin (plugin/), shell scripts (bin/,
+Scope: this MIT license covers the QML plugin (*.qml, *.js at the root), shell scripts (bin/,
 lib/, scripts/), tests, data files and documentation in this repository.
 
 The out-of-tree Evolution module (modules/dxbh-omarchy/) and the patch series

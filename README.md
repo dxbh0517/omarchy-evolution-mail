@@ -1,27 +1,43 @@
 # Evolution Mail for Omarchy
 
-`dxbh.evolution-mail` is an Omarchy shell plugin. It builds a patched GNOME
+`io.github.dxbh0517.evolution-mail` is an Omarchy shell plugin. It builds a patched GNOME
 Evolution 3.62.2 stack (Evolution, Evolution Data Server and Evolution EWS, all
 at 3.62.2) into your home folder and adds:
 
-- an Apple Mail–style layout (All Inboxes, All Sent, icon rail, three-line
-  message rows, a compact reader and a My Day column);
-- its own themes: `daylight`, `nightfall`, `graphite` and `sandstone`, plus
-  `auto` to follow the system light/dark setting, with the Omarchy accent;
-- a **Mail** bar widget with an unread badge, a sound on new mail and
+- a modern mail layout: All Inboxes, category tabs (Primary, Transactions,
+  Updates, Promotions) with Bundles, three-line rows with avatars, a clean
+  reader with quick reply, a top bar with search, and a My Day column;
+- its own themes: `daylight`, `nightfall`, `harbor`, `ink-bone` and `signal`,
+  plus `auto` to follow the system light/dark setting, with the Omarchy accent;
+- a **Mail** bar widget with an unread count, a sound on new mail and
   click-through to the message.
 
 Nothing is installed into `/usr`. Packaged Evolution, if present, is left alone.
-
-> Status: early development. The bar widget is a placeholder until the
-> bootstrap and module land. There is no `preview.png` yet; it will be a real
-> bar and panel screenshot, added once the integrated build runs.
 
 ## Install
 
 ```sh
 omarchy plugin add https://github.com/dxbh0517/omarchy-evolution-mail --enable
 ```
+
+This clones the plugin into
+`~/.config/omarchy/plugins/io.github.dxbh0517.evolution-mail/` and adds the
+**Mail** widget to the right of the bar. Then follow *First run* below.
+
+## Dependencies
+
+- Omarchy 4.5 or newer (`omarchy-shell`, `omarchy pkg`).
+- Build tools and libraries for Evolution 3.62.2. `evolution-mail-ctl doctor`
+  lists what is missing; the first run offers to install it with
+  `omarchy pkg add`:
+  `cmake ninja gcc gperf pkgconf gettext glib2 gobject-introspection vala git
+  curl xz jq itstool shellcheck gtk3 webkit2gtk-4.1 libsoup3 libsecret gcr nss
+  sqlite db libical libgweather-4 gnome-desktop gnome-online-accounts
+  gnome-autoar gsettings-desktop-schemas gspell libcanberra libnotify
+  libphonenumber libpst libytnef libmspack libldap krb5 json-glib libxml2
+  shared-mime-info cmark highlight uhttpmock`.
+- About 2 GB of disk for sources and the build, and 10–20 minutes for the
+  first build.
 
 ## First run
 
@@ -38,6 +54,19 @@ omarchy plugin add https://github.com/dxbh0517/omarchy-evolution-mail --enable
 If the Evolution Data Server user units are masked, setup stops and shows which
 ones; nothing is unmasked without your explicit confirmation.
 
+## Usage
+
+- **Bar widget:** left click toggles the Mail panel (recent unread, Compose,
+  Check Mail, Open Mail); middle click checks mail; right click opens Mail.
+  On a vertical bar the unread count becomes a dot.
+- **App:** `evolution-mail` (or the Mail icon in the app launcher). Category
+  tabs filter the inbox; hovering a message shows read and flag buttons;
+  **Load images** under the date loads blocked images once or always for a
+  sender or domain.
+- **Settings:** the panel's settings page picks the theme, accent and fonts.
+- **CLI:** `evolution-mail-ctl status | doctor | build | activate | rollback | teardown`
+  (`evolution-mail-ctl --help` lists everything).
+
 ## Privacy
 
 Mail, contacts, calendars and credentials stay in Evolution's own storage and
@@ -49,7 +78,7 @@ domain. Details: `docs/PRIVACY.md`.
 ## Remove
 
 ```sh
-omarchy plugin remove dxbh.evolution-mail
+omarchy plugin remove io.github.dxbh0517.evolution-mail
 ```
 
 Removing the plugin folder triggers a self-contained reaper that stops our

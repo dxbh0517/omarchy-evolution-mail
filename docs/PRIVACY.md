@@ -1,6 +1,6 @@
 # Privacy
 
-`dxbh.evolution-mail` is a local build of GNOME Evolution plus a bar widget.
+`io.github.dxbh0517.evolution-mail` is a local build of GNOME Evolution plus a bar widget.
 It has no telemetry, no analytics and no server of its own. This page lists
 everything the plugin reads, writes and sends, and what it leaves alone.
 
