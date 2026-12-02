@@ -1,5 +1,7 @@
 # Evolution Mail for Omarchy
 
+![Evolution Mail for Omarchy: inbox with category tabs, Bundles and a message open](preview.png)
+
 `io.github.dxbh0517.evolution-mail` is an Omarchy shell plugin. It builds a patched GNOME
 Evolution 3.62.2 stack (Evolution, Evolution Data Server and Evolution EWS, all
 at 3.62.2) into your home folder and adds:
