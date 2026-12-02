@@ -32,6 +32,23 @@ pkg_check_modules(DX_CORE REQUIRED IMPORTED_TARGET
 pkg_check_modules(DX_EVO IMPORTED_TARGET
 	evolution-shell-3.0 evolution-mail-3.0 libemail-engine camel-1.2 libedataserver-1.2)
 
+# Our patched Evolution (the build this plugin makes) adds API the module uses
+# (patch 0008) and cells the cell tests exercise (0014, 0015). A stock
+# Evolution, as in CI, still compiles the module, without those parts.
+set(DX_EVO_PATCHED OFF)
+if(DX_EVO_FOUND)
+	find_file(DX_EVO_REMOTE_CONTENT_H mail/e-mail-remote-content.h
+		PATHS ${DX_EVO_INCLUDE_DIRS} NO_DEFAULT_PATH)
+	if(DX_EVO_REMOTE_CONTENT_H)
+		file(READ "${DX_EVO_REMOTE_CONTENT_H}" _dx_rc_h)
+		string(FIND "${_dx_rc_h}" "e_mail_remote_content_set_domain_func" _dx_pos)
+		if(NOT _dx_pos EQUAL -1)
+			set(DX_EVO_PATCHED ON)
+		endif()
+	endif()
+	message(STATUS "dxbh-omarchy: patched Evolution headers: ${DX_EVO_PATCHED}")
+endif()
+
 set(DX_WARN -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 	-Werror=implicit-function-declaration -Werror=incompatible-pointer-types)
 
@@ -95,6 +112,9 @@ if(DX_EVO_FOUND)
 	set_target_properties(module-dxbh-omarchy PROPERTIES PREFIX "" C_STANDARD 11)
 	target_compile_options(module-dxbh-omarchy PRIVATE ${DX_WARN})
 	target_link_libraries(module-dxbh-omarchy PRIVATE dxbh-omarchy-core PkgConfig::DX_EVO)
+	if(DX_EVO_PATCHED)
+		target_compile_definitions(module-dxbh-omarchy PRIVATE DX_HAVE_DOMAIN_FUNC=1)
+	endif()
 	install(TARGETS module-dxbh-omarchy LIBRARY DESTINATION "${DX_EVO_MODULEDIR}")
 	message(STATUS "dxbh-omarchy: building the Evolution module into ${DX_EVO_MODULEDIR}")
 elseif(DX_REQUIRE_EVOLUTION)
@@ -133,7 +153,7 @@ if(DX_BUILD_TESTS)
 	endforeach()
 
 	# Cells added to e-util by our Evolution patches (0014, 0015).
-	if(DX_EVO_FOUND)
+	if(DX_EVO_FOUND AND DX_EVO_PATCHED)
 		add_executable(test-evo-cells tests/test-evo-cells.c)
 		target_compile_options(test-evo-cells PRIVATE ${DX_WARN})
 		target_link_libraries(test-evo-cells PRIVATE PkgConfig::DX_EVO)

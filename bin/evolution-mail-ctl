@@ -264,6 +264,11 @@ cmd_build() {
   done
   dx_lock_check
   take_lock
+  # Missing packages come first (exit 2): fetching or patching sources cannot
+  # help until they are installed.
+  local missing
+  missing="$(dx_missing_packages "$with_tests" | tr '\n' ' ')"
+  [[ -z "${missing// /}" ]] || dx_die "$DX_EXIT_DEPS" "missing packages: $missing(run: evolution-mail-ctl deps)"
   # Re-apply the series when it changed; otherwise a patch edit would build
   # stale sources under the new lockhash. A no-op when trees are current.
   if [[ "$comp" != dxbh-omarchy ]]; then

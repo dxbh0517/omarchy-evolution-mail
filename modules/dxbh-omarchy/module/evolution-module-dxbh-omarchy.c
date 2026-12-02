@@ -23,14 +23,19 @@ e_module_load (GTypeModule *type_module)
 	dx_shell_window_extension_type_register (type_module);
 
 	/* Patch 0008: "Always load from ‹domain›" uses the public suffix list
-	 * through libsoup; ours also handles unknown TLDs and IP literals. */
+	 * through libsoup; ours also handles unknown TLDs and IP literals.
+	 * Absent from a stock Evolution (CI compiles against one). */
+#ifdef DX_HAVE_DOMAIN_FUNC
 	e_mail_remote_content_set_domain_func (dx_domain_registrable);
+#endif
 }
 
 G_MODULE_EXPORT void
 e_module_unload (GTypeModule *type_module)
 {
+#ifdef DX_HAVE_DOMAIN_FUNC
 	e_mail_remote_content_set_domain_func (NULL);
+#endif
 }
 
 G_MODULE_EXPORT const gchar *
