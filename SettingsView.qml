@@ -12,6 +12,10 @@ import "StateModel.js" as StateModel
 
 Column {
   id: root
+  // The host declares its style groups as plain QtObjects, so their
+  // members are invisible to qmllint; read them through var properties.
+  readonly property var fontTokens: Commons.Style.font
+  readonly property var spaceTokens: Commons.Style.spacing
   property var service: null
 
   readonly property var prefs: service ? service.prefs : ({})
@@ -26,7 +30,7 @@ Column {
     ? Contrast.normalizeHex(pref("accent-custom", ""))
     : Contrast.normalizeHex(String(Commons.Color.accent))
 
-  spacing: Commons.Style.spacing.xxl
+  spacing: root.spaceTokens.xxl
 
   component SectionLabel: Ui.PanelSectionHeader {
     width: parent ? parent.width : 0
@@ -49,8 +53,8 @@ Column {
       textFormat: Text.PlainText
       elide: Text.ElideRight
       color: Commons.Color.foreground
-      font.family: Commons.Style.font.family
-      font.pixelSize: Commons.Style.font.body
+      font.family: root.fontTokens.family
+      font.pixelSize: root.fontTokens.body
     }
     Ui.ToggleSwitch {
       id: toggle
@@ -75,7 +79,7 @@ Column {
   // ---- Accent
   SectionLabel { text: "Accent" }
   Row {
-    spacing: Commons.Style.spacing.lg
+    spacing: root.spaceTokens.lg
     Ui.Button {
       objectName: "accentOmarchy"
       text: "Omarchy"
@@ -93,7 +97,7 @@ Column {
     Rectangle {
       objectName: "accentSwatch"
       anchors.verticalCenter: parent.verticalCenter
-      width: Commons.Style.spacing.controlHeight
+      width: root.spaceTokens.controlHeight
       height: width
       radius: Commons.Style.cornerRadius
       color: root.accentHex !== "" ? root.accentHex : "transparent"
@@ -104,8 +108,8 @@ Column {
         text: "Aa"
         textFormat: Text.PlainText
         color: Contrast.textOn(root.accentHex)
-        font.family: Commons.Style.font.family
-        font.pixelSize: Commons.Style.font.caption
+        font.family: root.fontTokens.family
+        font.pixelSize: root.fontTokens.caption
       }
     }
   }
@@ -125,8 +129,8 @@ Column {
     text: "Use a hex colour like #0068d6."
     textFormat: Text.PlainText
     color: Commons.Color.urgent
-    font.family: Commons.Style.font.family
-    font.pixelSize: Commons.Style.font.bodySmall
+    font.family: root.fontTokens.family
+    font.pixelSize: root.fontTokens.bodySmall
   }
 
   // ---- Fonts
@@ -141,7 +145,7 @@ Column {
   Ui.TextField {
     objectName: "monoFontField"
     width: parent.width
-    placeholderText: "Monospace: " + root.pref("omarchy-mono-font", Commons.Style.font.family)
+    placeholderText: "Monospace: " + root.pref("omarchy-mono-font", root.fontTokens.family)
     text: root.pref("mono-font", "")
     onEditingFinished: if (text !== root.pref("mono-font", "")) root.set("mono-font", text.trim())
   }

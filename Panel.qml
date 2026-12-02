@@ -14,6 +14,10 @@ import "Format.js" as Format
 
 Ui.Panel {
   id: root
+  // The host declares its style groups as plain QtObjects, so their
+  // members are invisible to qmllint; read them through var properties.
+  readonly property var fontTokens: Commons.Style.font
+  readonly property var spaceTokens: Commons.Style.spacing
   moduleName: "io.github.dxbh0517.evolution-mail"
   ipcTarget: "io.github.dxbh0517.evolution-mail"
   manageIpc: false
@@ -22,6 +26,8 @@ Ui.Panel {
   property var hostWidget: null
   property var service: null
   readonly property var barIdentity: hostWidget || root
+  // The bar facade, untyped: its scoped callbacks are not on QtObject.
+  readonly property var barApi: root.bar
 
   property bool showSettings: false
   // Ticks the relative times while the panel is open.
@@ -43,7 +49,7 @@ Ui.Panel {
   function close() { controller.hide() }
   function toggle() { opened ? close() : open() }
   function switchPanel(direction) {
-    if (bar && typeof bar.switchPanelFrom === "function") return bar.switchPanelFrom(barIdentity, direction)
+    if (barApi && typeof barApi.switchPanelFrom === "function") return barApi.switchPanelFrom(barIdentity, direction)
     return false
   }
 
@@ -85,7 +91,7 @@ Ui.Panel {
         id: body
         objectName: "panelBody"
         width: parent.width
-        spacing: Commons.Style.spacing.panelGap
+        spacing: root.spaceTokens.panelGap
 
         // ---- Header
         Item {
@@ -99,18 +105,18 @@ Ui.Panel {
             text: Format.glyphFor(root.mailState)
             textFormat: Text.PlainText
             color: root.mailState === "error" ? Commons.Color.urgent : (root.mailState === "unread" ? Commons.Color.accent : root.fg)
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.display
+            font.family: root.fontTokens.family
+            font.pixelSize: root.fontTokens.display
           }
 
           Column {
             id: headerText
             anchors.left: headerGlyph.right
-            anchors.leftMargin: Commons.Style.spacing.xxl
+            anchors.leftMargin: root.spaceTokens.xxl
             anchors.right: gear.left
-            anchors.rightMargin: Commons.Style.spacing.lg
+            anchors.rightMargin: root.spaceTokens.lg
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Commons.Style.spacing.xxs
+            spacing: root.spaceTokens.xxs
 
             Text {
               objectName: "panelTitle"
@@ -119,8 +125,8 @@ Ui.Panel {
               textFormat: Text.PlainText
               elide: Text.ElideRight
               color: root.fg
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.heading
+              font.family: root.fontTokens.family
+              font.pixelSize: root.fontTokens.heading
               font.bold: true
             }
             Text {
@@ -132,8 +138,8 @@ Ui.Panel {
               textFormat: Text.PlainText
               elide: Text.ElideRight
               color: root.muted
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.bodySmall
+              font.family: root.fontTokens.family
+              font.pixelSize: root.fontTokens.bodySmall
             }
           }
 
@@ -162,7 +168,7 @@ Ui.Panel {
           objectName: "errorView"
           visible: root.view === "error"
           width: parent.width
-          spacing: Commons.Style.spacing.xxl
+          spacing: root.spaceTokens.xxl
 
           Text {
             objectName: "errorMessage"
@@ -171,8 +177,8 @@ Ui.Panel {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: root.fg
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.body
+            font.family: root.fontTokens.family
+            font.pixelSize: root.fontTokens.body
           }
           Ui.Button {
             objectName: "recoverButton"
@@ -187,7 +193,7 @@ Ui.Panel {
           objectName: "mailView"
           visible: root.view === "mail"
           width: parent.width
-          spacing: Commons.Style.spacing.lg
+          spacing: root.spaceTokens.lg
 
           Text {
             objectName: "emptyText"
@@ -199,8 +205,8 @@ Ui.Panel {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: root.muted
-            font.family: Commons.Style.font.family
-            font.pixelSize: Commons.Style.font.body
+            font.family: root.fontTokens.family
+            font.pixelSize: root.fontTokens.body
           }
 
           Repeater {
@@ -213,16 +219,16 @@ Ui.Panel {
               required property int index
               objectName: "recentRow" + index
               width: parent ? parent.width : 0
-              height: rowColumn.implicitHeight + Commons.Style.spacing.lg * 2
+              height: rowColumn.implicitHeight + root.spaceTokens.lg * 2
               radius: Commons.Style.cornerRadius
               color: rowMouse.pressed ? Commons.Style.pressedFill : rowMouse.containsMouse ? Commons.Style.hoverFill : "transparent"
 
               // Unread dot, accent.
               Rectangle {
                 anchors.left: parent.left
-                anchors.leftMargin: Commons.Style.spacing.md
+                anchors.leftMargin: root.spaceTokens.md
                 anchors.top: parent.top
-                anchors.topMargin: Commons.Style.spacing.lg + Commons.Style.space(5)
+                anchors.topMargin: root.spaceTokens.lg + Commons.Style.space(5)
                 width: Commons.Style.space(7)
                 height: width
                 radius: width / 2
@@ -232,11 +238,11 @@ Ui.Panel {
               Column {
                 id: rowColumn
                 anchors.left: parent.left
-                anchors.leftMargin: Commons.Style.spacing.md + Commons.Style.space(7) + Commons.Style.spacing.lg
+                anchors.leftMargin: root.spaceTokens.md + Commons.Style.space(7) + root.spaceTokens.lg
                 anchors.right: parent.right
-                anchors.rightMargin: Commons.Style.spacing.md
+                anchors.rightMargin: root.spaceTokens.md
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: Commons.Style.spacing.xxs
+                spacing: root.spaceTokens.xxs
 
                 Item {
                   width: parent.width
@@ -245,13 +251,13 @@ Ui.Panel {
                     id: sender
                     anchors.left: parent.left
                     anchors.right: when.left
-                    anchors.rightMargin: Commons.Style.spacing.lg
+                    anchors.rightMargin: root.spaceTokens.lg
                     text: Format.senderName(row.modelData.from)
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: root.fg
-                    font.family: Commons.Style.font.family
-                    font.pixelSize: Commons.Style.font.body
+                    font.family: root.fontTokens.family
+                    font.pixelSize: root.fontTokens.body
                     font.bold: true
                   }
                   Text {
@@ -260,8 +266,8 @@ Ui.Panel {
                     text: Format.relativeTime(row.modelData.date, root.now)
                     textFormat: Text.PlainText
                     color: root.muted
-                    font.family: Commons.Style.font.family
-                    font.pixelSize: Commons.Style.font.caption
+                    font.family: root.fontTokens.family
+                    font.pixelSize: root.fontTokens.caption
                   }
                 }
                 Text {
@@ -270,8 +276,8 @@ Ui.Panel {
                   textFormat: Text.PlainText
                   elide: Text.ElideRight
                   color: root.muted
-                  font.family: Commons.Style.font.family
-                  font.pixelSize: Commons.Style.font.bodySmall
+                  font.family: root.fontTokens.family
+                  font.pixelSize: root.fontTokens.bodySmall
                 }
               }
 
@@ -287,14 +293,14 @@ Ui.Panel {
 
           Row {
             visible: root.service ? root.service.rebuildAvailable === true : false
-            spacing: Commons.Style.spacing.lg
+            spacing: root.spaceTokens.lg
             Text {
               anchors.verticalCenter: parent.verticalCenter
               text: "A new build is ready."
               textFormat: Text.PlainText
               color: root.muted
-              font.family: Commons.Style.font.family
-              font.pixelSize: Commons.Style.font.bodySmall
+              font.family: root.fontTokens.family
+              font.pixelSize: root.fontTokens.bodySmall
             }
             Ui.Button {
               text: "Rebuild"
@@ -308,7 +314,7 @@ Ui.Panel {
         Row {
           objectName: "actionsRow"
           visible: root.view === "mail"
-          spacing: Commons.Style.spacing.lg
+          spacing: root.spaceTokens.lg
 
           Ui.Button {
             objectName: "composeButton"

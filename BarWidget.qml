@@ -13,6 +13,10 @@ import "Contrast.js" as Contrast
 
 Ui.BarWidget {
   id: root
+  // The host declares its style groups as plain QtObjects, so their
+  // members are invisible to qmllint; read them through var properties.
+  readonly property var fontTokens: Commons.Style.font
+  readonly property var barTokens: Commons.Style.bar
   moduleName: "io.github.dxbh0517.evolution-mail"
 
   readonly property string pluginId: "io.github.dxbh0517.evolution-mail"
@@ -20,7 +24,11 @@ Ui.BarWidget {
   // load lazily and may arrive after the widget, so the lookup retries.
   property var service: null
   // True while a fullscreen window covers the bar (Omarchy 4.6+ hosts).
-  readonly property bool underFullscreen: bar !== null && ("underFullscreen" in bar) && bar.underFullscreen === true
+  // The bar facade and the lazily loaded panel, untyped for the same reason.
+  readonly property var barApi: root.bar
+  readonly property var panel: panelLoader.item
+  readonly property bool underFullscreen: barApi !== null && barApi !== undefined
+    && ("underFullscreen" in barApi) && barApi.underFullscreen === true
   readonly property string mailState: service ? service.installState : "setup"
   readonly property int unreadTotal: service ? service.unreadTotal : 0
   readonly property string badge: mailState === "unread" ? Format.badgeText(unreadTotal) : ""
@@ -29,7 +37,7 @@ Ui.BarWidget {
   readonly property bool showDot: badge !== "" && vertical
 
   function resolveService() {
-    var shell = bar ? bar.shell : null
+    var shell = barApi ? barApi.shell : null
     var found = shell && typeof shell.serviceFor === "function" ? shell.serviceFor(root.pluginId) : null
     if (found !== root.service)
       root.service = found
@@ -52,16 +60,16 @@ Ui.BarWidget {
   }
 
   // Shape contract for shell.summon/hide/toggle (Bar.findPanelWidget).
-  readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
-  readonly property bool popoutSwitchClosing: panelLoader.item ? panelLoader.item.popoutSwitchClosing === true : false
-  function open() { if (panelLoader.item) panelLoader.item.openFromHotkey() }
-  function close() { if (panelLoader.item) panelLoader.item.close() }
-  function toggle() { if (panelLoader.item) panelLoader.item.toggle() }
-  function closeForPopoutSwitch() { if (panelLoader.item) panelLoader.item.closeForPopoutSwitch() }
+  readonly property bool opened: root.panel ? root.panel.opened === true : false
+  readonly property bool popoutSwitchClosing: root.panel ? root.panel.popoutSwitchClosing === true : false
+  function open() { if (root.panel) root.panel.openFromHotkey() }
+  function close() { if (root.panel) root.panel.close() }
+  function toggle() { if (root.panel) root.panel.toggle() }
+  function closeForPopoutSwitch() { if (root.panel) root.panel.closeForPopoutSwitch() }
   function refresh() { if (service) service.refresh() }
 
   function injectPanel() {
-    var p = panelLoader.item
+    var p = root.panel
     if (!p) return
     p.bar = root.bar
     p.settings = root.settings
@@ -128,7 +136,7 @@ Ui.BarWidget {
     height: content.height
     bar: root.bar
     text: Format.glyphFor(root.mailState)
-    slotSize: Commons.Style.bar.statusSlot
+    slotSize: root.barTokens.statusSlot
     // Stopped and setup read quieter; error takes the bar's urgent colour.
     dimmed: root.mailState === "stopped" || root.mailState === "setup" || root.mailState === "building"
     active: root.mailState === "error"
@@ -158,8 +166,8 @@ Ui.BarWidget {
       text: root.badge
       textFormat: Text.PlainText
       color: Contrast.textOn(String(Commons.Color.accent))
-      font.family: Commons.Style.font.family
-      font.pixelSize: Commons.Style.font.caption
+      font.family: root.fontTokens.family
+      font.pixelSize: root.fontTokens.caption
       font.bold: true
       font.features: { "tnum": 1 }
     }
@@ -175,7 +183,7 @@ Ui.BarWidget {
     radius: width / 2
     color: Commons.Color.accent
     border.width: 1
-    border.color: root.bar && root.bar.background !== undefined ? root.bar.background : "transparent"
+    border.color: root.barApi && root.barApi.background !== undefined ? root.barApi.background : "transparent"
     x: button.x + button.width - width - Commons.Style.space(3)
     y: button.y + Commons.Style.space(3)
     scale: button.pressScale
