@@ -32,8 +32,9 @@ Item {
 
   // ---- Paths (overridable so tests and hermetic sessions can point elsewhere)
   readonly property string home: Quickshell.env("HOME") || ""
+  // The entry points sit at the plugin folder's root.
   property string pluginDir: {
-    var url = Qt.resolvedUrl("..").toString()
+    var url = Qt.resolvedUrl(".").toString()
     url = url.indexOf("file://") === 0 ? url.substring(7) : url
     return url.replace(/\/$/, "")
   }
