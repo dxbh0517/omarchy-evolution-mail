@@ -49,7 +49,9 @@ This clones the plugin into
 3. The bootstrap downloads the three 3.62.2 tarballs, checks them against the
    sha256 values pinned in [`upstream/lock.json`](upstream/lock.json), applies
    the patch series, and builds everything into
-   `~/.local/opt/dxbh-evolution-mail/`.
+   `~/.local/opt/dxbh-evolution-mail/`. Downloads are capped at 64 MiB per
+   archive and 30 minutes in total, and a stalled transfer is aborted after
+   60 seconds; partial files are removed.
 4. When it finishes, open Mail from the bar or run `evolution-mail`, then add
    your accounts in Evolution as usual.
 
