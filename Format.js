@@ -30,10 +30,19 @@ function glyphFor(state) {
   return GLYPH_IDLE
 }
 
+// Text for an Omarchy component whose Text format we cannot set (the bar
+// tooltip): no markup-shaped input reaches it, and it stays short.
+function neutralize(text, maxLength) {
+  var s = String(text === undefined || text === null ? "" : text)
+    .replace(/</g, "\u2039").replace(/>/g, "\u203A")
+  var max = maxLength || 120
+  return s.length > max ? s.substring(0, max - 1) + "\u2026" : s
+}
+
 function tooltipFor(state, unread, step) {
   switch (state) {
   case "setup": return "Mail — set up Evolution Mail"
-  case "building": return step ? "Mail — building: " + step : "Mail — building"
+  case "building": return step ? "Mail — building: " + neutralize(step) : "Mail — building"
   case "unread": return unread === 1 ? "1 unread message" : badgeText(unread) + " unread messages"
   case "stopped": return "Mail — not running"
   case "error": return "Mail — needs attention"

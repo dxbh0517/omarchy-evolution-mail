@@ -6,6 +6,14 @@ import "../../Format.js" as Format
 TestCase {
   name: "Format"
 
+  function test_tooltip_neutralizes_markup_shaped_progress() {
+    var t = Format.tooltipFor("building", 0, '<img src="https://example.invalid/tracker">')
+    verify(t.indexOf("<") === -1 && t.indexOf(">") === -1, t)
+    verify(t.indexOf("example.invalid") > 0, "the text itself stays readable")
+    var long = Format.neutralize(new Array(300).join("x"))
+    compare(long.length, 120)
+  }
+
   function test_badge() {
     compare(Format.badgeText(0), "")
     compare(Format.badgeText(-1), "")

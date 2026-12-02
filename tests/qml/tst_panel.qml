@@ -25,7 +25,6 @@ TestCase {
       property var prefs: ({ theme: "auto", "accent-source": "omarchy", "notify-sound": true, "bar-show-preview": true })
       property string activeTheme: "nightfall"
       property string systemColorScheme: "prefer-dark"
-      property bool doNotDisturb: false
       property var calls: []
       function log(x) { calls = calls.concat([x]); return true }
       function openMail() { return log("open") }
