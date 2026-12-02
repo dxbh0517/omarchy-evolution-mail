@@ -10,13 +10,17 @@ import "Format.js" as Format
 
 Flow {
   id: root
+  // The host declares its style groups as plain QtObjects, so their
+  // members are invisible to qmllint; read them through var properties.
+  readonly property var fontTokens: Commons.Style.font
+  readonly property var spaceTokens: Commons.Style.spacing
   property string current: "auto"
   property bool systemDark: true
   signal picked(string theme)
 
   readonly property var names: ["auto", "daylight", "nightfall", "harbor", "ink-bone", "signal"]
 
-  spacing: Commons.Style.spacing.lg
+  spacing: root.spaceTokens.lg
 
   Repeater {
     model: root.names
@@ -31,7 +35,7 @@ Flow {
       readonly property bool selected: root.current === modelData
       objectName: "themeChip_" + modelData
       width: Commons.Style.space(58)
-      height: swatch.height + label.implicitHeight + Commons.Style.spacing.sm
+      height: swatch.height + label.implicitHeight + root.spaceTokens.sm
 
       Rectangle {
         id: swatch
@@ -55,17 +59,17 @@ Flow {
         }
         Text {
           anchors.left: parent.left
-          anchors.leftMargin: Commons.Style.spacing.md
+          anchors.leftMargin: root.spaceTokens.md
           anchors.verticalCenter: parent.verticalCenter
           text: "Aa"
           textFormat: Text.PlainText
           color: chip.preview.fg
-          font.family: Commons.Style.font.family
-          font.pixelSize: Commons.Style.font.body
+          font.family: root.fontTokens.family
+          font.pixelSize: root.fontTokens.body
         }
         Rectangle {
           anchors.right: parent.right
-          anchors.rightMargin: Commons.Style.spacing.md
+          anchors.rightMargin: root.spaceTokens.md
           anchors.verticalCenter: parent.verticalCenter
           width: Commons.Style.space(9)
           height: width
@@ -77,13 +81,13 @@ Flow {
       Text {
         id: label
         anchors.top: swatch.bottom
-        anchors.topMargin: Commons.Style.spacing.sm
+        anchors.topMargin: root.spaceTokens.sm
         anchors.horizontalCenter: parent.horizontalCenter
         text: chip.isAuto ? "Auto" : chip.preview.label
         textFormat: Text.PlainText
         color: chip.selected ? Commons.Color.foreground : Commons.Color.muted
-        font.family: Commons.Style.font.family
-        font.pixelSize: Commons.Style.font.caption
+        font.family: root.fontTokens.family
+        font.pixelSize: root.fontTokens.caption
         font.bold: chip.selected
       }
 

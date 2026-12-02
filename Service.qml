@@ -197,7 +197,7 @@ Item {
     var accent = omarchyAccent.length === 9 ? "#" + omarchyAccent.substring(3) : omarchyAccent
     var pairs = [["omarchy-accent", accent], ["omarchy-mono-font", omarchyMonoFont],
                  ["omarchy-color-scheme", systemColorScheme]]
-    for (var i = 0; i < pairs.length; i++) {
+    for (let i = 0; i < pairs.length; i++) {
       if (StateModel.shouldMirror(prefsLoaded, prefs, pairs[i][0], pairs[i][1]))
         setPref(pairs[i][0], pairs[i][1])
     }

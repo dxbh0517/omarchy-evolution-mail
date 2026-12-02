@@ -8,12 +8,16 @@ import qs.Commons as Commons
 import qs.Ui as Ui
 Column {
   id: root
+  // The host declares its style groups as plain QtObjects, so their
+  // members are invisible to qmllint; read them through var properties.
+  readonly property var fontTokens: Commons.Style.font
+  readonly property var spaceTokens: Commons.Style.spacing
   property var service: null
 
   readonly property bool building: service ? service.installState === "building" : false
   readonly property var progress: service ? service.buildProgress : ({ step: "", fraction: -1, done: 0, total: 0 })
 
-  spacing: Commons.Style.spacing.xxl
+  spacing: root.spaceTokens.xxl
 
   Text {
     objectName: "setupConsent"
@@ -22,8 +26,8 @@ Column {
     wrapMode: Text.Wrap
     textFormat: Text.PlainText
     color: Commons.Color.foreground
-    font.family: Commons.Style.font.family
-    font.pixelSize: Commons.Style.font.body
+    font.family: root.fontTokens.family
+    font.pixelSize: root.fontTokens.body
     lineHeight: 1.15
     text: "Setup builds GNOME Evolution 3.62.2 and its data server into your home folder. "
       + "It downloads about 25 MB of verified source, uses about 1.5 GB of disk and takes "
@@ -48,8 +52,8 @@ Column {
     wrapMode: Text.Wrap
     textFormat: Text.PlainText
     color: Commons.Color.foreground
-    font.family: Commons.Style.font.family
-    font.pixelSize: Commons.Style.font.body
+    font.family: root.fontTokens.family
+    font.pixelSize: root.fontTokens.body
     text: root.progress.step !== "" ? root.progress.step : "Starting setup in a terminal…"
   }
 
@@ -79,8 +83,8 @@ Column {
     wrapMode: Text.Wrap
     textFormat: Text.PlainText
     color: Commons.Color.muted
-    font.family: Commons.Style.font.family
-    font.pixelSize: Commons.Style.font.bodySmall
+    font.family: root.fontTokens.family
+    font.pixelSize: root.fontTokens.bodySmall
     text: (root.progress.total > 0 ? root.progress.done + " of " + root.progress.total + " build steps. " : "")
       + "You can close this panel; the terminal keeps going."
   }
