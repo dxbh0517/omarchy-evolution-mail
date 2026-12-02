@@ -12,11 +12,16 @@ test_resolve (void)
 	g_assert_cmpstr (dx_theme_resolve ("auto", "default"), ==, "daylight");
 	g_assert_cmpstr (dx_theme_resolve ("auto", "prefer-light"), ==, "daylight");
 	g_assert_cmpstr (dx_theme_resolve ("auto", NULL), ==, "daylight");
-	g_assert_cmpstr (dx_theme_resolve ("graphite", "default"), ==, "graphite");
-	g_assert_cmpstr (dx_theme_resolve ("sandstone", "prefer-dark"), ==, "sandstone");
+	g_assert_cmpstr (dx_theme_resolve ("signal", "default"), ==, "signal");
+	g_assert_cmpstr (dx_theme_resolve ("ink-bone", "prefer-dark"), ==, "ink-bone");
+	g_assert_cmpstr (dx_theme_resolve ("harbor", "default"), ==, "harbor");
+	g_assert_cmpstr (dx_theme_resolve ("graphite", "default"), ==, "signal");
+	g_assert_cmpstr (dx_theme_resolve ("sandstone", "prefer-dark"), ==, "ink-bone");
 	g_assert_cmpstr (dx_theme_resolve ("bogus", "prefer-dark"), ==, "nightfall");
 	g_assert_true (dx_theme_is_known ("daylight"));
+	g_assert_true (dx_theme_is_known ("harbor"));
 	g_assert_false (dx_theme_is_known ("auto"));
+	g_assert_false (dx_theme_is_known ("graphite"));
 }
 
 static void
@@ -83,10 +88,12 @@ test_live_settings (void)
 	g_signal_connect (theme, "notify::active-theme", G_CALLBACK (active_notify_cb), &notified);
 
 	g_assert_cmpstr (dx_theme_get_active (theme), ==, "daylight");
+	g_assert_false (dx_theme_palette_is_dark (theme));
 	g_settings_set_string (settings, "omarchy-color-scheme", "prefer-dark");
 	g_assert_cmpstr (dx_theme_get_active (theme), ==, "nightfall");
-	g_settings_set_string (settings, "theme", "graphite");
-	g_assert_cmpstr (dx_theme_get_active (theme), ==, "graphite");
+	g_settings_set_string (settings, "theme", "signal");
+	g_assert_cmpstr (dx_theme_get_active (theme), ==, "signal");
+	g_assert_true (dx_theme_palette_is_dark (theme));
 	g_assert_cmpuint (notified, ==, 2);
 
 	/* Accent from Omarchy, then custom; contrast decides the focus ring. */
@@ -98,7 +105,7 @@ test_live_settings (void)
 	g_settings_set_string (settings, "accent-source", "custom");
 	g_assert_nonnull (strstr (dx_theme_get_accent_css (theme), "dx_accent #151515"));
 	g_assert_nonnull (strstr (dx_theme_get_accent_css (theme), "dx_on_accent #ffffff"));
-	/* #151515 on graphite's near-black view: under 3:1, keep theme ring */
+	/* #151515 on signal's near-black view: under 3:1, keep theme ring */
 	g_assert_null (strstr (dx_theme_get_accent_css (theme), "dx_focus_ring"));
 	g_settings_set_string (settings, "accent-custom", "not a colour");
 	g_assert_null (dx_theme_get_accent_css (theme));
@@ -145,7 +152,12 @@ test_providers_and_density (void)
 	g_assert_cmpfloat_with_epsilon (color.red, 1.0, 0.001);
 	g_settings_set_string (settings, "theme", "nightfall");
 	g_assert_true (gtk_style_context_lookup_color (ctx, "dx_view_bg", &color));
-	g_assert_cmpfloat_with_epsilon (color.red, 0x1c / 255.0, 0.001);
+	g_assert_cmpfloat_with_epsilon (color.red, 0x18 / 255.0, 0.001);
+	/* Evolution's canvas widgets read GTK's names; they follow the palette. */
+	g_assert_true (gtk_style_context_lookup_color (ctx, "theme_base_color", &color));
+	g_assert_cmpfloat_with_epsilon (color.red, 0x18 / 255.0, 0.001);
+	g_assert_true (gtk_style_context_lookup_color (ctx, "theme_selected_bg_color", &color));
+	g_assert_true (strstr (dx_theme_get_named_color_bridge (), "theme_text_color @dx_text") != NULL);
 	g_settings_set_string (settings, "omarchy-accent", "#ff0000");
 	g_assert_true (gtk_style_context_lookup_color (ctx, "dx_accent", &color));
 	g_assert_cmpfloat_with_epsilon (color.red, 1.0, 0.001);

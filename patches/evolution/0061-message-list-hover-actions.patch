@@ -1,0 +1,469 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 17:47:23 -0500
+Subject: [PATCH] message-list: read and flag buttons on the hovered row
+
+The hovered (or selected) row shows an envelope and a star at the end of
+its subject line; they toggle read state and the flag without selecting
+the row (ECellHoverActions wraps the subject cell). Previews also decode
+HTML character references and drop a reference cut off at the end.
+
+Upstream-Status: Inappropriate [dxbh feature]
+Covers: DESIGN.md A4 (three-line rows)
+Patch-Name: message-list-hover-actions
+---
+ src/e-util/e-cell-avatar.c | 365 +++++++++++++++++++++++++++++++++++++
+ src/e-util/e-cell-avatar.h |  24 +++
+ src/mail/message-list.c    |  15 +-
+ 3 files changed, 402 insertions(+), 2 deletions(-)
+
+diff --git a/src/e-util/e-cell-avatar.c b/src/e-util/e-cell-avatar.c
+index 3b97269efcf27a32d024b295e1be59bf305e5c33..011718428d19d7c9761bf2c3dfde5397e00bad59 100644
+--- a/src/e-util/e-cell-avatar.c
++++ b/src/e-util/e-cell-avatar.c
+@@ -482,3 +482,368 @@ e_cell_mark_new (ECellMarkShape shape,
+ 
+ 	return E_CELL (self);
+ }
++
++/* ECellHoverActions: the read and flag buttons on a message row's subject
++ * line. It draws its subcell in the row's width minus a fixed strip at the
++ * right (always reserved, so the subject does not reflow as the pointer
++ * moves) and paints the icons into that strip. */
++
++#define HA_ICON_SIZE 16
++#define HA_ICON_GAP 8
++/* Pad before the first icon, then both icons; flush with the right edge. */
++#define HA_STRIP_WIDTH (4 + HA_ICON_SIZE + HA_ICON_GAP + HA_ICON_SIZE)
++/* Draw-time widths remembered per row, to hit-test a click later. */
++#define HA_ROW_CACHE 32
++
++/* The view row under the pointer, kept by ETableItem as object data. */
++#define HA_HOVER_ROW_KEY "dx-hover-row"
++
++struct _ECellHoverActions {
++	ECell parent;
++	ECell *subcell;
++	gint status_col;
++	gint flag_col;
++};
++
++typedef struct {
++	ECellView cell_view;
++	GnomeCanvas *canvas;
++	ECellView *subcell_view;
++	struct {
++		gint row;
++		gint width;
++	} widths[HA_ROW_CACHE];
++} ECellHoverActionsView;
++
++G_DEFINE_TYPE (ECellHoverActions, e_cell_hover_actions, E_TYPE_CELL)
++
++static ECellView *
++hover_actions_new_view (ECell *ecell,
++			ETableModel *table_model,
++			gpointer e_table_item_view)
++{
++	ECellHoverActions *self = E_CELL_HOVER_ACTIONS (ecell);
++	ECellHoverActionsView *view = g_new0 (ECellHoverActionsView, 1);
++	guint ii;
++
++	view->cell_view.ecell = ecell;
++	view->cell_view.e_table_model = table_model;
++	view->cell_view.e_table_item_view = e_table_item_view;
++	view->canvas = GNOME_CANVAS_ITEM (e_table_item_view)->canvas;
++	view->subcell_view = e_cell_new_view (self->subcell, table_model, e_table_item_view);
++
++	for (ii = 0; ii < HA_ROW_CACHE; ii++)
++		view->widths[ii].row = -1;
++
++	return (ECellView *) view;
++}
++
++static void
++hover_actions_kill_view (ECellView *ecell_view)
++{
++	ECellHoverActionsView *view = (ECellHoverActionsView *) ecell_view;
++
++	if (ecell_view->kill_view_cb)
++		ecell_view->kill_view_cb (ecell_view, ecell_view->kill_view_cb_data);
++
++	if (ecell_view->kill_view_cb_data)
++		g_list_free (ecell_view->kill_view_cb_data);
++
++	e_cell_kill_view (view->subcell_view);
++	g_free (view);
++}
++
++static void
++hover_actions_realize (ECellView *ecell_view)
++{
++	ECellHoverActionsView *view = (ECellHoverActionsView *) ecell_view;
++
++	e_cell_realize (view->subcell_view);
++
++	if (E_CELL_CLASS (e_cell_hover_actions_parent_class)->realize)
++		E_CELL_CLASS (e_cell_hover_actions_parent_class)->realize (ecell_view);
++}
++
++static void
++hover_actions_unrealize (ECellView *ecell_view)
++{
++	ECellHoverActionsView *view = (ECellHoverActionsView *) ecell_view;
++
++	e_cell_unrealize (view->subcell_view);
++
++	if (E_CELL_CLASS (e_cell_hover_actions_parent_class)->unrealize)
++		E_CELL_CLASS (e_cell_hover_actions_parent_class)->unrealize (ecell_view);
++}
++
++static void
++hover_actions_style_updated (ECellView *ecell_view)
++{
++	e_cell_style_updated (((ECellHoverActionsView *) ecell_view)->subcell_view);
++}
++
++static gboolean
++hover_actions_is_hovered (ECellHoverActionsView *view,
++			  gint row)
++{
++	gint hover = GPOINTER_TO_INT (g_object_get_data (
++		G_OBJECT (view->cell_view.e_table_item_view), HA_HOVER_ROW_KEY)) - 1;
++
++	return hover >= 0 && hover == row;
++}
++
++/* A closed envelope, or an open one (flap raised) for an unread message,
++ * whose click opens it, i.e. marks it read. Centred on (cx, cy). */
++static void
++hover_actions_envelope_path (cairo_t *cr,
++			     gdouble cx,
++			     gdouble cy,
++			     gboolean open)
++{
++	gdouble x0 = cx - 7.0, x1 = cx + 7.0;
++
++	if (open) {
++		cairo_move_to (cr, x0, cy - 1.0);
++		cairo_line_to (cr, cx, cy - 5.5);
++		cairo_line_to (cr, x1, cy - 1.0);
++		cairo_line_to (cr, x1, cy + 5.0);
++		cairo_line_to (cr, x0, cy + 5.0);
++		cairo_close_path (cr);
++		cairo_move_to (cr, x0, cy - 1.0);
++		cairo_line_to (cr, cx, cy + 2.5);
++		cairo_line_to (cr, x1, cy - 1.0);
++	} else {
++		cairo_rectangle (cr, x0, cy - 4.5, x1 - x0, 9.0);
++		cairo_move_to (cr, x0, cy - 4.5);
++		cairo_line_to (cr, cx, cy + 1.0);
++		cairo_line_to (cr, x1, cy - 4.5);
++	}
++}
++
++static void
++hover_actions_paint (ECellHoverActionsView *view,
++		     cairo_t *cr,
++		     gint row,
++		     gint x2,
++		     gint y1,
++		     gint y2)
++{
++	ECellHoverActions *self = E_CELL_HOVER_ACTIONS (view->cell_view.ecell);
++	GtkWidget *widget = GTK_WIDGET (view->canvas);
++	gpointer value;
++	gboolean unread, flagged;
++	GdkRGBA rgba;
++	gdouble cy = y1 + (y2 - y1) / 2.0;
++	gdouble read_cx = x2 - HA_ICON_SIZE - HA_ICON_GAP - HA_ICON_SIZE / 2.0;
++	gdouble flag_cx = x2 - HA_ICON_SIZE / 2.0;
++
++	/* Status values 0, 4 and 5 are the unread ones. */
++	value = e_table_model_value_at (view->cell_view.e_table_model, self->status_col, row);
++	unread = GPOINTER_TO_INT (value) == 0 || GPOINTER_TO_INT (value) >= 4;
++	e_table_model_free_value (view->cell_view.e_table_model, self->status_col, value);
++
++	value = e_table_model_value_at (view->cell_view.e_table_model, self->flag_col, row);
++	flagged = GPOINTER_TO_INT (value) != 0;
++	e_table_model_free_value (view->cell_view.e_table_model, self->flag_col, value);
++
++	e_utils_get_theme_color (widget, "dx_text_secondary,theme_unfocused_fg_color,theme_fg_color", "#808080", &rgba);
++
++	cairo_save (cr);
++	cairo_new_path (cr);
++	gdk_cairo_set_source_rgba (cr, &rgba);
++	cairo_set_line_width (cr, 1.3);
++	cairo_set_line_join (cr, CAIRO_LINE_JOIN_ROUND);
++	cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
++
++	hover_actions_envelope_path (cr, read_cx, cy, unread);
++	cairo_stroke (cr);
++
++	if (flagged)
++		e_utils_get_theme_color (widget, "dx_flag,dx_unread,theme_selected_bg_color", "#e5a50a", &rgba);
++	gdk_cairo_set_source_rgba (cr, &rgba);
++
++	mark_star_path (cr, flag_cx, cy + HA_ICON_SIZE * 0.05, HA_ICON_SIZE / 2.0 - 1.0);
++	if (flagged)
++		cairo_fill (cr);
++	else
++		cairo_stroke (cr);
++
++	cairo_restore (cr);
++}
++
++static void
++hover_actions_draw (ECellView *ecell_view,
++		    cairo_t *cr,
++		    gint model_col,
++		    gint view_col,
++		    gint row,
++		    ECellFlags flags,
++		    gint x1,
++		    gint y1,
++		    gint x2,
++		    gint y2)
++{
++	ECellHoverActionsView *view = (ECellHoverActionsView *) ecell_view;
++	gint slot = (guint) row % HA_ROW_CACHE;
++
++	view->widths[slot].row = row;
++	view->widths[slot].width = x2 - x1;
++
++	e_cell_draw (view->subcell_view, cr, model_col, view_col, row, flags,
++		x1, y1, MAX (x1, x2 - HA_STRIP_WIDTH), y2);
++
++	/* Too narrow for icons beside a readable subject: leave it plain. */
++	if (x2 - x1 < HA_STRIP_WIDTH + 60)
++		return;
++
++	if ((flags & E_CELL_SELECTED) != 0 || hover_actions_is_hovered (view, row))
++		hover_actions_paint (view, cr, row, x2, y1, y2);
++}
++
++static gint
++hover_actions_event (ECellView *ecell_view,
++		     GdkEvent *event,
++		     gint model_col,
++		     gint view_col,
++		     gint row,
++		     ECellFlags flags,
++		     ECellActions *actions)
++{
++	ECellHoverActionsView *view = (ECellHoverActionsView *) ecell_view;
++
++	if (event->type == GDK_BUTTON_PRESS && event->button.button == GDK_BUTTON_PRIMARY &&
++	    hover_actions_is_hovered (view, row)) {
++		gint slot = (guint) row % HA_ROW_CACHE;
++		gint width = view->widths[slot].row == row ? view->widths[slot].width : 0;
++		gdouble x = event->button.x;
++
++		/* The press lands in the icon strip: the envelope owns the left
++		 * part of it (with the pad), the star the right. */
++		if (width >= HA_STRIP_WIDTH + 60 && x >= width - HA_STRIP_WIDTH && x <= width) {
++			ECellHoverActions *self = E_CELL_HOVER_ACTIONS (ecell_view->ecell);
++			ETableItem *eti = E_TABLE_ITEM (ecell_view->e_table_item_view);
++			gint col = x < width - HA_ICON_SIZE - HA_ICON_GAP / 2 ? self->status_col : self->flag_col;
++			gboolean handled = FALSE;
++
++			/* Not the first click of a double-click on the row. */
++			eti->click_count = 0;
++			g_signal_emit_by_name (eti, "click", row, col, event, &handled);
++
++			return TRUE;
++		}
++	}
++
++	return e_cell_event (view->subcell_view, event, model_col, view_col, row, flags, actions);
++}
++
++static gint
++hover_actions_height (ECellView *ecell_view,
++		      gint model_col,
++		      gint view_col,
++		      gint row)
++{
++	return e_cell_height (((ECellHoverActionsView *) ecell_view)->subcell_view, model_col, view_col, row);
++}
++
++static gpointer
++hover_actions_enter_edit (ECellView *ecell_view,
++			  gint model_col,
++			  gint view_col,
++			  gint row)
++{
++	return e_cell_enter_edit (((ECellHoverActionsView *) ecell_view)->subcell_view, model_col, view_col, row);
++}
++
++static void
++hover_actions_leave_edit (ECellView *ecell_view,
++			  gint model_col,
++			  gint view_col,
++			  gint row,
++			  gpointer edit_context)
++{
++	e_cell_leave_edit (((ECellHoverActionsView *) ecell_view)->subcell_view, model_col, view_col, row, edit_context);
++}
++
++static gint
++hover_actions_max_width (ECellView *ecell_view,
++			 gint model_col,
++			 gint view_col)
++{
++	return e_cell_max_width (((ECellHoverActionsView *) ecell_view)->subcell_view, model_col, view_col) + HA_STRIP_WIDTH;
++}
++
++static gint
++hover_actions_max_width_by_row (ECellView *ecell_view,
++				gint model_col,
++				gint view_col,
++				gint row)
++{
++	return e_cell_max_width_by_row (((ECellHoverActionsView *) ecell_view)->subcell_view, model_col, view_col, row) + HA_STRIP_WIDTH;
++}
++
++static gchar *
++hover_actions_get_bg_color (ECellView *ecell_view,
++			    gint row)
++{
++	return e_cell_get_bg_color (((ECellHoverActionsView *) ecell_view)->subcell_view, row);
++}
++
++static void
++hover_actions_dispose (GObject *object)
++{
++	ECellHoverActions *self = E_CELL_HOVER_ACTIONS (object);
++
++	g_clear_object (&self->subcell);
++
++	G_OBJECT_CLASS (e_cell_hover_actions_parent_class)->dispose (object);
++}
++
++static void
++e_cell_hover_actions_class_init (ECellHoverActionsClass *klass)
++{
++	GObjectClass *object_class = G_OBJECT_CLASS (klass);
++	ECellClass *ecc = E_CELL_CLASS (klass);
++
++	object_class->dispose = hover_actions_dispose;
++
++	ecc->new_view = hover_actions_new_view;
++	ecc->kill_view = hover_actions_kill_view;
++	ecc->realize = hover_actions_realize;
++	ecc->unrealize = hover_actions_unrealize;
++	ecc->draw = hover_actions_draw;
++	ecc->event = hover_actions_event;
++	ecc->height = hover_actions_height;
++	ecc->enter_edit = hover_actions_enter_edit;
++	ecc->leave_edit = hover_actions_leave_edit;
++	ecc->max_width = hover_actions_max_width;
++	ecc->max_width_by_row = hover_actions_max_width_by_row;
++	ecc->get_bg_color = hover_actions_get_bg_color;
++	ecc->style_updated = hover_actions_style_updated;
++}
++
++static void
++e_cell_hover_actions_init (ECellHoverActions *self)
++{
++}
++
++/**
++ * e_cell_hover_actions_new:
++ * @subcell: the cell to draw before the icons (takes a reference)
++ * @status_col: model column with the message status, for the read icon
++ * @flag_col: model column with the flagged boolean
++ *
++ * Returns: (transfer full): a cell showing @subcell with read and flag
++ *    buttons on the hovered or selected row
++ **/
++ECell *
++e_cell_hover_actions_new (ECell *subcell,
++			  gint status_col,
++			  gint flag_col)
++{
++	ECellHoverActions *self = g_object_new (E_TYPE_CELL_HOVER_ACTIONS, NULL);
++
++	self->subcell = g_object_ref (subcell);
++	self->status_col = status_col;
++	self->flag_col = flag_col;
++
++	return E_CELL (self);
++}
+diff --git a/src/e-util/e-cell-avatar.h b/src/e-util/e-cell-avatar.h
+index 8b9f6e6cbb3109c93cddf6d263431053ac981e91..833d2872ad270779a0ac48697a9f5b1ef8103c76 100644
+--- a/src/e-util/e-cell-avatar.h
++++ b/src/e-util/e-cell-avatar.h
+@@ -67,6 +67,30 @@ GType		e_cell_mark_get_type		(void) G_GNUC_CONST;
+ ECell *		e_cell_mark_new			(ECellMarkShape shape,
+ 						 gint size);
+ 
++/* ECellHoverActions: wraps another cell (a subject line) and, on the
++ * hovered or selected row, draws two small icons at its right end: an
++ * envelope that marks the message read/unread and a star that flags it.
++ * The state is read from @status_col (a message-list status value) and
++ * @flag_col (boolean); a click on an icon is re-emitted as the table's
++ * "click" signal for that column, which toggles the state, and is
++ * consumed so the row is neither selected nor opened. */
++#define E_TYPE_CELL_HOVER_ACTIONS (e_cell_hover_actions_get_type ())
++#define E_CELL_HOVER_ACTIONS(obj) (G_TYPE_CHECK_INSTANCE_CAST ((obj), E_TYPE_CELL_HOVER_ACTIONS, ECellHoverActions))
++#define E_IS_CELL_HOVER_ACTIONS(obj) (G_TYPE_CHECK_INSTANCE_TYPE ((obj), E_TYPE_CELL_HOVER_ACTIONS))
++
++typedef struct _ECellHoverActions ECellHoverActions;
++typedef struct _ECellHoverActionsClass ECellHoverActionsClass;
++
++struct _ECellHoverActionsClass {
++	ECellClass parent_class;
++};
++
++GType		e_cell_hover_actions_get_type	(void) G_GNUC_CONST;
++
++ECell *		e_cell_hover_actions_new	(ECell *subcell,
++						 gint status_col,
++						 gint flag_col);
++
+ G_END_DECLS
+ 
+ #endif /* E_CELL_AVATAR_H */
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 24cdebdd49a4512d20106148f0110de72cf673e1..7e2f0d3c4266e3a7e48d64181cffc2faa50417dd 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -1879,6 +1879,13 @@ ml_preview_decode_entities (const gchar *text)
+ 	while (*p) {
+ 		if (*p == '&') {
+ 			const gchar *semi = strchr (p, ';');
++			const gchar *q = p + 1;
++
++			/* A preview cut inside a reference ("... &#84"): drop it. */
++			while (*q == '#' || g_ascii_isalnum (*q))
++				q++;
++			if (!*q && q - p <= 10)
++				break;
+ 
+ 			if (semi && semi - p > 1 && semi - p <= 10) {
+ 				gunichar c = 0;
+@@ -2553,7 +2560,7 @@ static ECell *
+ create_three_line_composite_cell (gint col)
+ {
+ 	ECell *cell_vbox, *cell_hbox, *cell_unread, *cell_from, *cell_attach, *cell_date;
+-	ECell *cell_subject, *cell_preview, *cell_tree, *cell_row, *cell_avatar;
++	ECell *cell_subject, *cell_preview, *cell_tree, *cell_row, *cell_avatar, *cell_actions;
+ 
+ 	cell_vbox = e_cell_vbox_new ();
+ 	/* Even breathing room above the sender and below the last line. */
+@@ -2612,9 +2619,13 @@ create_three_line_composite_cell (gint col)
+ 	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, col);
+ 	g_object_unref (cell_tree);
+ 
+-	cell_tree = e_cell_tree_new (TRUE, TRUE, cell_subject);
++	/* The subject line ends in read and flag buttons, shown on the hovered
++	 * and the selected row; a click toggles the state without selecting. */
++	cell_actions = e_cell_hover_actions_new (cell_subject, COL_MESSAGE_STATUS, COL_FLAGGED);
++	cell_tree = e_cell_tree_new (TRUE, TRUE, cell_actions);
+ 	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, COL_SUBJECT);
+ 	g_object_unref (cell_tree);
++	g_object_unref (cell_actions);
+ 
+ 	cell_tree = e_cell_tree_new (TRUE, TRUE, cell_preview);
+ 	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, COL_BODY_PREVIEW);

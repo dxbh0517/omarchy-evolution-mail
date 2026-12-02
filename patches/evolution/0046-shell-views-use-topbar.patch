@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:36:08 -0500
+Subject: [PATCH] shell: views use the top bar instead of the rail and search
+ row
+
+With dx-topbar on (the default; off restores the rail and the on-demand
+search row) each view packs a top bar: the compact search entry lives in
+it and stays visible, the main toolbar and the rail buttons are hidden, New
+follows the view's new-item menu and / focuses search unless a text field
+has focus.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (top toolbar as in the hybrid mockup)
+Patch-Name: shell-views-use-topbar
+---
+ data/org.gnome.evolution.shell.gschema.xml.in |   5 +
+ src/shell/e-shell-view.c                      | 181 ++++++++++++++++--
+ 2 files changed, 170 insertions(+), 16 deletions(-)
+
+diff --git a/data/org.gnome.evolution.shell.gschema.xml.in b/data/org.gnome.evolution.shell.gschema.xml.in
+index a6d11a2917f869dfe22814a38e2e7cf260a1c363..b14220ed4f6904cc884712240d3d662881c13dc3 100644
+--- a/data/org.gnome.evolution.shell.gschema.xml.in
++++ b/data/org.gnome.evolution.shell.gschema.xml.in
+@@ -162,6 +162,11 @@
+       <_summary>Override toolbar icon size</_summary>
+       <_description>Controls the toolbar icon size. The 'default' value lets the system/code decide what is the best icon size for the toolbar. Changing the option requires application restart.</_description>
+     </key>
++    <key name="dx-topbar" type="b">
++      <default>true</default>
++      <_summary>Show the unified top bar instead of the icon rail and search row</_summary>
++      <_description>One bar across the window: the view switcher, the folder title and counts, the message actions, search and New. Off brings back the icon rail and the on-demand search row. Changing it requires a restart.</_description>
++    </key>
+     <key name="use-header-bar" type="b">
+       <default>true</default>
+       <_summary>Whether to use header bar in the application</_summary>
+diff --git a/src/shell/e-shell-view.c b/src/shell/e-shell-view.c
+index a22947d098201d16901cf3c3686534f1adf3dbed..2eb99beb96fc86b4e03d353d4a96ce2c09e9bfe0 100644
+--- a/src/shell/e-shell-view.c
++++ b/src/shell/e-shell-view.c
+@@ -18,6 +18,7 @@
+ #include <libebackend/libebackend.h>
+ 
+ #include "e-shell-searchbar.h"
++#include "e-shell-topbar.h"
+ #include "e-shell-window-actions.h"
+ #include "e-shell-window-private.h"
+ 
+@@ -39,6 +40,7 @@ struct _EShellViewPrivate {
+ 
+ 	EUIManager *ui_manager;
+ 	GtkWidget *headerbar;
++	GtkWidget *topbar; /* replaces the rail and the search row */
+ 	EMenuBar *menu_bar;
+ 	GtkWidget *menu_button; /* owned by menu_bar */
+ 	GtkWidget *switcher;
+@@ -56,6 +58,7 @@ struct _EShellViewPrivate {
+ 	guint taskbar_visible : 1;
+ 	guint toolbar_visible : 1;
+ 	guint accel_group_added : 1;
++	guint use_topbar : 1;
+ 	gint sidebar_width;
+ 
+ 	gchar *title;
+@@ -638,8 +641,16 @@ e_shell_view_ui_manager_ignore_accel_cb (EUIManager *manager,
+ 		GtkWidget *toplevel;
+ 
+ 		toplevel = gtk_widget_get_toplevel (GTK_WIDGET (self));
+-		if (GTK_IS_WINDOW (toplevel))
+-			ignore = e_util_ignore_accel_for_focused (gtk_window_get_focus (GTK_WINDOW (toplevel)));
++		if (GTK_IS_WINDOW (toplevel)) {
++			GtkWidget *focused = gtk_window_get_focus (GTK_WINDOW (toplevel));
++
++			ignore = e_util_ignore_accel_for_focused (focused);
++
++			/* "/" types a slash into any editable text */
++			if (!ignore && action && GTK_IS_TEXT_VIEW (focused) &&
++			    g_strcmp0 (g_action_get_name (G_ACTION (action)), "search-focus") == 0)
++				ignore = gtk_text_view_get_editable (GTK_TEXT_VIEW (focused));
++		}
+ 	} else {
+ 		ignore = TRUE;
+ 	}
+@@ -865,6 +876,25 @@ action_search_options_cb (EUIAction *action,
+ 	}
+ }
+ 
++/* "/" moves the focus into the search entry, revealing it if needed. */
++static void
++action_search_focus_cb (EUIAction *action,
++			GVariant *parameter,
++			gpointer user_data)
++{
++	EShellView *self = user_data;
++	EUIAction *show_action;
++
++	if (!self->priv->searchbar || !E_IS_SHELL_SEARCHBAR (self->priv->searchbar))
++		return;
++
++	show_action = e_ui_manager_get_action (self->priv->ui_manager, "show-searchbar");
++	if (show_action && !e_ui_action_get_active (show_action))
++		e_ui_action_set_active (show_action, TRUE);
++	else
++		e_shell_searchbar_search_entry_grab_focus (E_SHELL_SEARCHBAR (self->priv->searchbar));
++}
++
+ static void
+ action_search_quick_cb (EUIAction *action,
+ 			GVariant *parameter,
+@@ -1089,6 +1119,13 @@ shell_view_init_ui_data (EShellView *self)
+ 		  N_("Manage your saved searches"),
+ 		  action_search_edit_cb, NULL, NULL, NULL },
+ 
++		{ "search-focus",
++		  "edit-find-symbolic",
++		  N_("Focus _Search"),
++		  "slash",
++		  N_("Move the focus to the search entry"),
++		  action_search_focus_cb, NULL, NULL, NULL },
++
+ 		{ "search-options",
+ 		  "edit-find",
+ 		  N_("_Find"),
+@@ -1383,7 +1420,8 @@ shell_view_show_searchbar_cb (EUIAction *action,
+ 	active = e_ui_action_get_active (action);
+ 	was_visible = gtk_widget_get_visible (self->priv->searchbar);
+ 
+-	gtk_widget_set_visible (self->priv->searchbar, active);
++	/* The top bar's search entry is always there */
++	gtk_widget_set_visible (self->priv->searchbar, active || self->priv->use_topbar);
+ 
+ 	if (!E_IS_SHELL_SEARCHBAR (self->priv->searchbar))
+ 		return;
+@@ -1391,7 +1429,7 @@ shell_view_show_searchbar_cb (EUIAction *action,
+ 	searchbar = E_SHELL_SEARCHBAR (self->priv->searchbar);
+ 
+ 	if (active) {
+-		if (!was_visible)
++		if (!was_visible || self->priv->use_topbar)
+ 			e_shell_searchbar_search_entry_grab_focus (searchbar);
+ 	} else {
+ 		/* Nothing may keep filtering behind a hidden search bar. */
+@@ -2170,6 +2208,7 @@ shell_view_dispose (GObject *object)
+ 	g_clear_object (&self->priv->gal_view_list_menu);
+ 	g_clear_object (&self->priv->saved_searches_menu);
+ 	g_clear_object (&self->priv->headerbar);
++	g_clear_object (&self->priv->topbar);
+ 
+ 	/* Chain up to parent's dispose() method. */
+ 	G_OBJECT_CLASS (e_shell_view_parent_class)->dispose (object);
+@@ -2203,7 +2242,8 @@ shell_view_sidebar_visible_cb (EShellView *self)
+ 	if (!self->priv->switcher || !self->priv->shell_sidebar || !self->priv->paned)
+ 		return;
+ 
+-	if (!e_shell_switcher_get_rail (E_SHELL_SWITCHER (self->priv->switcher))) {
++	if (self->priv->use_topbar ||
++	    !e_shell_switcher_get_rail (E_SHELL_SWITCHER (self->priv->switcher))) {
+ 		gtk_widget_set_visible (self->priv->shell_sidebar, TRUE);
+ 		gtk_widget_set_visible (self->priv->switcher, visible);
+ 		visible = TRUE; /* the pane keeps the saved width */
+@@ -2228,6 +2268,42 @@ shell_view_sidebar_visible_cb (EShellView *self)
+ 	}
+ }
+ 
++/* The top bar's brand spans the side bar, so its title sits over the next pane. */
++static void
++shell_view_update_topbar_brand_cb (EShellView *self)
++{
++	gint width = -1;
++
++	if (!self->priv->topbar || !self->priv->paned || !self->priv->switcher)
++		return;
++
++	if (gtk_widget_get_visible (self->priv->switcher))
++		width = gtk_paned_get_position (GTK_PANED (self->priv->paned));
++
++	e_shell_topbar_set_brand_width (E_SHELL_TOPBAR (self->priv->topbar), width);
++}
++
++static void
++shell_view_update_topbar_new_action_cb (GMenuModel *new_menu,
++					gint position,
++					gint removed,
++					gint added,
++					gpointer user_data)
++{
++	EShellView *self = user_data;
++
++	if (self->priv->topbar)
++		e_shell_topbar_set_new_action (E_SHELL_TOPBAR (self->priv->topbar),
++			shell_view_get_new_menu_first_action (new_menu, self->priv->ui_manager));
++}
++
++static void
++shell_view_update_topbar_title_cb (EShellView *self)
++{
++	if (self->priv->topbar)
++		e_shell_topbar_set_default_title (E_SHELL_TOPBAR (self->priv->topbar), e_shell_view_get_title (self));
++}
++
+ static void
+ shell_view_constructed (GObject *object)
+ {
+@@ -2271,6 +2347,9 @@ shell_view_constructed (GObject *object)
+ 
+ 	shell_view_load_state (shell_view);
+ 
++	/* Decided before the search bar is placed */
++	shell_view->priv->use_topbar = e_shell_topbar_get_enabled ();
++
+ 	/* Create the taskbar widget first so the content and
+ 	 * sidebar widgets can access it during construction. */
+ 	widget = shell_view_class->new_shell_taskbar (shell_view);
+@@ -2327,10 +2406,32 @@ shell_view_constructed (GObject *object)
+ 	e_ui_customizer_util_attach_toolbar_context_menu (widget, toolbar_id,
+ 		e_shell_view_customize_toolbar_activate_cb, shell_view);
+ 
+-	e_binding_bind_property (
+-		shell_view, "toolbar-visible",
+-		widget, "visible",
+-		G_BINDING_SYNC_CREATE);
++	if (shell_view->priv->use_topbar) {
++		/* The top bar holds what the main toolbar offered */
++		gtk_widget_set_no_show_all (widget, TRUE);
++		gtk_widget_hide (widget);
++
++		widget = e_shell_topbar_new (shell_view);
++		shell_view->priv->topbar = g_object_ref_sink (widget);
++		gtk_box_pack_start (GTK_BOX (shell_view), widget, FALSE, FALSE, 0);
++		gtk_widget_show (widget);
++
++		if (shell_view->priv->searchbar)
++			e_shell_topbar_set_search (E_SHELL_TOPBAR (widget), shell_view->priv->searchbar);
++
++		g_signal_connect_object (shell_view->priv->new_menu, "items-changed",
++			G_CALLBACK (shell_view_update_topbar_new_action_cb), shell_view, 0);
++		shell_view_update_topbar_new_action_cb (G_MENU_MODEL (shell_view->priv->new_menu), 0, 0, 0, shell_view);
++
++		g_signal_connect (shell_view, "notify::title",
++			G_CALLBACK (shell_view_update_topbar_title_cb), NULL);
++		shell_view_update_topbar_title_cb (shell_view);
++	} else {
++		e_binding_bind_property (
++			shell_view, "toolbar-visible",
++			widget, "visible",
++			G_BINDING_SYNC_CREATE);
++	}
+ 
+ 	widget = gtk_paned_new (GTK_ORIENTATION_HORIZONTAL);
+ 	gtk_box_pack_start (GTK_BOX (shell_view), widget, TRUE, TRUE, 0);
+@@ -2356,14 +2457,28 @@ shell_view_constructed (GObject *object)
+ 	g_signal_connect_swapped (shell_view->priv->switcher, "notify::rail",
+ 		G_CALLBACK (shell_view_sidebar_visible_cb), shell_view);
+ 
+-	e_binding_bind_property (
+-		shell_view, "switcher-visible",
+-		shell_view->priv->switcher, "toolbar-visible",
+-		G_BINDING_SYNC_CREATE);
++	/* With the top bar, its brand menu switches views: no rail, no buttons */
++	if (shell_view->priv->use_topbar) {
++		e_shell_switcher_set_rail (E_SHELL_SWITCHER (shell_view->priv->switcher), FALSE);
++		e_shell_switcher_set_visible (E_SHELL_SWITCHER (shell_view->priv->switcher), FALSE);
++	} else {
++		e_binding_bind_property (
++			shell_view, "switcher-visible",
++			shell_view->priv->switcher, "toolbar-visible",
++			G_BINDING_SYNC_CREATE);
++	}
+ 
+ 	gtk_container_add (GTK_CONTAINER (shell_view->priv->switcher), shell_view->priv->shell_sidebar);
+ 	shell_view_sidebar_visible_cb (shell_view);
+ 
++	if (shell_view->priv->topbar) {
++		g_signal_connect_swapped (paned, "notify::position",
++			G_CALLBACK (shell_view_update_topbar_brand_cb), shell_view);
++		g_signal_connect_swapped (shell_view->priv->switcher, "notify::visible",
++			G_CALLBACK (shell_view_update_topbar_brand_cb), shell_view);
++		shell_view_update_topbar_brand_cb (shell_view);
++	}
++
+ 	g_object_set (shell_view->priv->shell_content,
+ 		"hexpand", TRUE,
+ 		"halign", GTK_ALIGN_FILL,
+@@ -2414,9 +2529,10 @@ shell_view_constructed (GObject *object)
+ 		shell_view_button_style_to_state_cb,
+ 		shell_view_state_to_button_style_cb,
+ 		NULL, NULL);
+-	g_settings_bind (settings, "buttons-rail",
+-		shell_view->priv->switcher, "rail",
+-		G_SETTINGS_BIND_GET);
++	if (!shell_view->priv->use_topbar)
++		g_settings_bind (settings, "buttons-rail",
++			shell_view->priv->switcher, "rail",
++			G_SETTINGS_BIND_GET);
+ 	g_clear_object (&settings);
+ 
+ 	g_signal_connect_object (action, "notify::state",
+@@ -2451,6 +2567,20 @@ shell_view_construct_searchbar (EShellView *shell_view)
+ 	g_return_val_if_fail (shell_view_class != NULL, NULL);
+ 
+ 	widget = shell_view_class->new_shell_searchbar (shell_view);
++
++	if (shell_view->priv->use_topbar) {
++		/* An entry in the top bar, packed by shell_view_constructed();
++		   the size group would stretch the side bar header to its height. */
++		gtk_size_group_remove_widget (e_shell_view_get_size_group (shell_view), widget);
++
++		if (E_IS_SHELL_SEARCHBAR (widget))
++			e_shell_searchbar_set_compact (E_SHELL_SEARCHBAR (widget), TRUE, NULL);
++
++		gtk_widget_show (widget);
++
++		return widget;
++	}
++
+ 	e_shell_content_set_searchbar (shell_content, widget);
+ 
+ 	/* Hidden until the "show-searchbar" action reveals it. */
+@@ -3800,6 +3930,25 @@ e_shell_view_get_searchbar (EShellView *shell_view)
+ 	return shell_view->priv->searchbar;
+ }
+ 
++/**
++ * e_shell_view_get_topbar:
++ * @shell_view: an #EShellView
++ *
++ * Returns the top bar of @shell_view, or %NULL when it uses the icon
++ * rail and the search row instead (see e_shell_topbar_get_enabled()).
++ *
++ * Returns: (transfer none) (nullable): the #EShellTopbar, or %NULL
++ *
++ * Since: 3.62
++ **/
++EShellTopbar *
++e_shell_view_get_topbar (EShellView *shell_view)
++{
++	g_return_val_if_fail (E_IS_SHELL_VIEW (shell_view), NULL);
++
++	return shell_view->priv->topbar ? E_SHELL_TOPBAR (shell_view->priv->topbar) : NULL;
++}
++
+ /**
+  * e_shell_view_set_search_rule:
+  * @shell_view: an #EShellView

@@ -1,0 +1,1025 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:36:08 -0500
+Subject: [PATCH] shell: EShellTopbar, one bar across the window
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A 56 px bar: the brand with a view switcher menu (Mail, Calendar,
+Contacts, Tasks, Memos minus buttons-hide), the view's title and subtitle,
+a box for the view's actions, a slot for the search entry with a / hint, a
+New button running the view's first new-item action, and a ⋮ menu (Send /
+Receive, Show Side Bar, Accounts, Preferences, Help, About, Quit). The
+brand follows the side bar's width so the title starts over the list.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (top toolbar as in the hybrid mockup)
+Patch-Name: shell-topbar-widget
+---
+ src/shell/CMakeLists.txt   |   2 +
+ src/shell/e-shell-topbar.c | 880 +++++++++++++++++++++++++++++++++++++
+ src/shell/e-shell-topbar.h |  87 ++++
+ 3 files changed, 969 insertions(+)
+ create mode 100644 src/shell/e-shell-topbar.c
+ create mode 100644 src/shell/e-shell-topbar.h
+
+diff --git a/src/shell/CMakeLists.txt b/src/shell/CMakeLists.txt
+index fac4e9987c56db20c6fe280a4dff29bb72d7fa98..1ca9e5f9e2b9ad7f4a5e1e8d8c3d883c94b05c67 100644
+--- a/src/shell/CMakeLists.txt
++++ b/src/shell/CMakeLists.txt
+@@ -23,6 +23,7 @@ set(SOURCES
+ 	e-shell-sidebar.c
+ 	e-shell-switcher.c
+ 	e-shell-taskbar.c
++	e-shell-topbar.c
+ 	e-shell-utils.c
+ 	e-shell-view.c
+ 	e-shell-window.c
+@@ -44,6 +45,7 @@ set(HEADERS
+ 	e-shell-sidebar.h
+ 	e-shell-switcher.h
+ 	e-shell-taskbar.h
++	e-shell-topbar.h
+ 	e-shell-utils.h
+ 	e-shell-view.h
+ 	e-shell-window.h
+diff --git a/src/shell/e-shell-topbar.c b/src/shell/e-shell-topbar.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..5603d6e0c8454db0cb73015ebe18b5a41be2f22e
+--- /dev/null
++++ b/src/shell/e-shell-topbar.c
+@@ -0,0 +1,880 @@
++/*
++ * SPDX-FileCopyrightText: (C) 2026 dxbh-evolution-mail
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++/**
++ * SECTION: e-shell-topbar
++ * @short_description: the window-wide top toolbar
++ * @include: shell/e-shell-topbar.h
++ *
++ * One row across the whole window: the view switcher ("Mail ▾"), the
++ * title and subtitle of what the view shows, the view's own action
++ * buttons, the search entry, a "New" button and an application menu.
++ * It replaces the icon rail and the search row above the content.
++ **/
++
++#include "evolution-config.h"
++
++#include <glib/gi18n-lib.h>
++
++#include "e-shell.h"
++#include "e-shell-window.h"
++#include "e-shell-topbar.h"
++
++/* Space before the brand; the title column starts at the side bar's edge. */
++#define BRAND_MARGIN 12
++#define TOPBAR_HEIGHT 56
++
++struct _EShellTopbarPrivate {
++	gpointer shell_view;  /* weak pointer */
++
++	GtkWidget *brand_box;
++	GtkWidget *title_label;
++	GtkWidget *subtitle_label;
++	GtkWidget *actions_box;
++	GtkWidget *search_box;
++	GtkWidget *new_button;
++
++	EUIAction *new_action;
++	GBinding *new_binding;
++
++	gboolean title_set;
++};
++
++enum {
++	PROP_0,
++	PROP_SHELL_VIEW,
++	N_PROPS
++};
++
++static GParamSpec *properties[N_PROPS] = { NULL, };
++
++G_DEFINE_TYPE_WITH_PRIVATE (EShellTopbar, e_shell_topbar, GTK_TYPE_BOX)
++
++static gint
++shell_topbar_view_rank (const gchar *view_name)
++{
++	const gchar *order[] = { "mail", "calendar", "addressbook", "task", "memo" };
++	gint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (order); ii++) {
++		if (view_name && g_str_has_prefix (view_name, order[ii]))
++			return ii;
++	}
++
++	return G_N_ELEMENTS (order);
++}
++
++static gint
++shell_topbar_compare_backends (gconstpointer aa,
++			       gconstpointer bb)
++{
++	const gchar *name_a = E_SHELL_BACKEND_GET_CLASS ((gpointer) aa)->name;
++	const gchar *name_b = E_SHELL_BACKEND_GET_CLASS ((gpointer) bb)->name;
++
++	return shell_topbar_view_rank (name_a) - shell_topbar_view_rank (name_b);
++}
++
++static GtkWidget *
++shell_topbar_image_new (const gchar *icon_name,
++			const gchar *fallback_icon_name)
++{
++	const gchar *names[3] = { NULL, NULL, NULL };
++	GtkWidget *image;
++	GIcon *icon;
++	gint n_names = 0;
++
++	if (icon_name && *icon_name)
++		names[n_names++] = icon_name;
++	if (fallback_icon_name && *fallback_icon_name)
++		names[n_names++] = fallback_icon_name;
++	if (!n_names)
++		names[n_names++] = "image-missing";
++
++	icon = g_themed_icon_new_from_names ((gchar **) names, n_names);
++	image = gtk_image_new_from_gicon (icon, GTK_ICON_SIZE_BUTTON);
++	gtk_widget_show (image);
++	g_object_unref (icon);
++
++	return image;
++}
++
++/* A symbolic icon for the view, which the class icon backs up. */
++static GtkWidget *
++shell_topbar_view_image_new (const gchar *view_name,
++			     const gchar *class_icon_name)
++{
++	static const struct {
++		const gchar *prefix;
++		const gchar *icon_name;
++	} icons[] = {
++		{ "mail", "mail-unread-symbolic" },
++		{ "calendar", "x-office-calendar-symbolic" },
++		{ "addressbook", "x-office-address-book-symbolic" },
++		{ "task", "checkbox-checked-symbolic" },
++		{ "memo", "accessories-text-editor-symbolic" }
++	};
++	gint ii;
++
++	for (ii = 0; ii < G_N_ELEMENTS (icons); ii++) {
++		if (view_name && g_str_has_prefix (view_name, icons[ii].prefix))
++			return shell_topbar_image_new (icons[ii].icon_name, class_icon_name);
++	}
++
++	return shell_topbar_image_new (class_icon_name, NULL);
++}
++
++static void
++shell_topbar_add_class (GtkWidget *widget,
++			const gchar *style_class)
++{
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), style_class);
++}
++
++static void
++shell_topbar_view_item_activate_cb (GtkMenuItem *item,
++				    EShellTopbar *topbar)
++{
++	EShellView *shell_view;
++	const gchar *view_name;
++
++	shell_view = e_shell_topbar_get_shell_view (topbar);
++	view_name = g_object_get_data (G_OBJECT (item), "view-name");
++
++	if (shell_view && view_name)
++		e_shell_window_set_active_view (e_shell_view_get_shell_window (shell_view), view_name);
++}
++
++/* The views menu of the brand button: Mail, Calendar, Contacts, Tasks and
++ * Memos, minus those hidden by the "buttons-hide" setting. */
++static GtkWidget *
++shell_topbar_create_views_menu (EShellTopbar *topbar,
++				EShellView *shell_view)
++{
++	EShell *shell;
++	GSettings *settings;
++	GList *backends, *link;
++	GtkWidget *menu;
++	gchar **hidden;
++
++	shell = e_shell_window_get_shell (e_shell_view_get_shell_window (shell_view));
++
++	settings = e_util_ref_settings ("org.gnome.evolution.shell");
++	hidden = g_settings_get_strv (settings, "buttons-hide");
++	g_clear_object (&settings);
++
++	menu = gtk_menu_new ();
++	shell_topbar_add_class (menu, "dx-topbar-views-menu");
++
++	backends = g_list_sort (g_list_copy (e_shell_get_shell_backends (shell)), shell_topbar_compare_backends);
++
++	for (link = backends; link; link = g_list_next (link)) {
++		EShellBackendClass *backend_class = E_SHELL_BACKEND_GET_CLASS (link->data);
++		EShellViewClass *view_class;
++		GtkWidget *item, *box, *widget;
++
++		if (!backend_class->name ||
++		    !g_type_is_a (backend_class->shell_view_type, E_TYPE_SHELL_VIEW) ||
++		    (hidden && g_strv_contains ((const gchar * const *) hidden, backend_class->name)))
++			continue;
++
++		view_class = g_type_class_ref (backend_class->shell_view_type);
++
++		box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++		gtk_box_pack_start (GTK_BOX (box), shell_topbar_view_image_new (backend_class->name, view_class->icon_name), FALSE, FALSE, 0);
++
++		widget = gtk_label_new (view_class->label);
++		gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++		gtk_box_pack_start (GTK_BOX (box), widget, TRUE, TRUE, 0);
++
++		item = gtk_menu_item_new ();
++		gtk_container_add (GTK_CONTAINER (item), box);
++		g_object_set_data_full (G_OBJECT (item), "view-name", g_strdup (backend_class->name), g_free);
++		g_signal_connect (item, "activate", G_CALLBACK (shell_topbar_view_item_activate_cb), topbar);
++		gtk_widget_show_all (item);
++
++		gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++
++		g_type_class_unref (view_class);
++	}
++
++	g_list_free (backends);
++	g_strfreev (hidden);
++
++	return menu;
++}
++
++static GtkWidget *
++shell_topbar_create_brand (EShellTopbar *topbar,
++			   EShellView *shell_view)
++{
++	EShellViewClass *view_class;
++	EShellBackendClass *backend_class;
++	GtkWidget *button, *box, *widget;
++
++	view_class = E_SHELL_VIEW_GET_CLASS (shell_view);
++	backend_class = E_SHELL_BACKEND_GET_CLASS (e_shell_view_get_shell_backend (shell_view));
++
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++
++	widget = shell_topbar_view_image_new (backend_class->name, view_class->icon_name);
++	shell_topbar_add_class (widget, "dx-topbar-brand-icon");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++
++	widget = gtk_label_new (view_class->label);
++	shell_topbar_add_class (widget, "dx-topbar-brand-label");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++
++	widget = gtk_image_new_from_icon_name ("pan-down-symbolic", GTK_ICON_SIZE_MENU);
++	shell_topbar_add_class (widget, "dx-topbar-brand-arrow");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++
++	gtk_widget_show_all (box);
++
++	button = gtk_menu_button_new ();
++	gtk_menu_button_set_popup (GTK_MENU_BUTTON (button), shell_topbar_create_views_menu (topbar, shell_view));
++	gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++	gtk_widget_set_focus_on_click (button, FALSE);
++	gtk_widget_set_tooltip_text (button, _("Switch to another view"));
++	gtk_container_add (GTK_CONTAINER (button), box);
++	shell_topbar_add_class (button, "flat");
++	shell_topbar_add_class (button, "dx-topbar-brand-button");
++	gtk_widget_show (button);
++
++	return button;
++}
++
++static void
++shell_topbar_menu_append (GMenu *section,
++			  EUIManager *ui_manager,
++			  const gchar *action_name,
++			  const gchar *label)
++{
++	EUIAction *action;
++	GMenuItem *item;
++	gchar *detailed;
++
++	action = e_ui_manager_get_action (ui_manager, action_name);
++	if (!action)
++		return;
++
++	detailed = g_strconcat (e_ui_action_get_map_name (action), ".", action_name, NULL);
++	item = g_menu_item_new (label ? label : e_ui_action_get_label (action), detailed);
++	g_menu_append_item (section, item);
++	g_object_unref (item);
++	g_free (detailed);
++}
++
++/* The "⋮" menu: what the rail's Settings button and the menu bar offered. */
++static GtkWidget *
++shell_topbar_create_more_button (EShellView *shell_view)
++{
++	EUIManager *ui_manager;
++	GMenu *menu, *section;
++	GtkWidget *button;
++
++	ui_manager = e_shell_view_get_ui_manager (shell_view);
++	menu = g_menu_new ();
++
++	section = g_menu_new ();
++	shell_topbar_menu_append (section, ui_manager, "mail-send-receive", _("_Send / Receive"));
++	if (g_menu_model_get_n_items (G_MENU_MODEL (section)) > 0)
++		g_menu_append_section (menu, NULL, G_MENU_MODEL (section));
++	g_object_unref (section);
++
++	section = g_menu_new ();
++	shell_topbar_menu_append (section, ui_manager, "show-sidebar", NULL);
++	g_menu_append_section (menu, NULL, G_MENU_MODEL (section));
++	g_object_unref (section);
++
++	section = g_menu_new ();
++	shell_topbar_menu_append (section, ui_manager, "accounts", NULL);
++	shell_topbar_menu_append (section, ui_manager, "preferences", NULL);
++	g_menu_append_section (menu, NULL, G_MENU_MODEL (section));
++	g_object_unref (section);
++
++	section = g_menu_new ();
++	shell_topbar_menu_append (section, ui_manager, "contents", _("_Help"));
++	shell_topbar_menu_append (section, ui_manager, "about", NULL);
++	g_menu_append_section (menu, NULL, G_MENU_MODEL (section));
++	g_object_unref (section);
++
++	section = g_menu_new ();
++	shell_topbar_menu_append (section, ui_manager, "quit", NULL);
++	g_menu_append_section (menu, NULL, G_MENU_MODEL (section));
++	g_object_unref (section);
++
++	button = gtk_menu_button_new ();
++	gtk_menu_button_set_use_popover (GTK_MENU_BUTTON (button), FALSE);
++	gtk_menu_button_set_menu_model (GTK_MENU_BUTTON (button), G_MENU_MODEL (menu));
++	gtk_button_set_image (GTK_BUTTON (button), shell_topbar_image_new ("view-more-symbolic", "open-menu-symbolic"));
++	gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++	gtk_widget_set_focus_on_click (button, FALSE);
++	gtk_widget_set_tooltip_text (button, _("Main menu"));
++	shell_topbar_add_class (button, "flat");
++	shell_topbar_add_class (button, "dx-topbar-button");
++	shell_topbar_add_class (button, "dx-topbar-more");
++	gtk_widget_show (button);
++
++	g_object_unref (menu);
++
++	return button;
++}
++
++static void
++shell_topbar_new_clicked_cb (GtkButton *button,
++			     EShellTopbar *topbar)
++{
++	if (topbar->priv->new_action)
++		g_action_activate (G_ACTION (topbar->priv->new_action), NULL);
++}
++
++static GtkWidget *
++shell_topbar_create_new_button (EShellTopbar *topbar)
++{
++	GtkWidget *button, *box, *widget;
++
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++
++	widget = gtk_image_new_from_icon_name ("list-add-symbolic", GTK_ICON_SIZE_MENU);
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++
++	/* Translators: the button which creates a new item (message,
++	 * appointment, contact...) in the top bar */
++	widget = gtk_label_new (C_("topbar", "New"));
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++
++	gtk_widget_show_all (box);
++
++	button = gtk_button_new ();
++	gtk_container_add (GTK_CONTAINER (button), box);
++	gtk_widget_set_focus_on_click (button, FALSE);
++	gtk_widget_set_no_show_all (button, TRUE);
++	shell_topbar_add_class (button, "suggested-action");
++	shell_topbar_add_class (button, "dx-topbar-new");
++
++	g_signal_connect (button, "clicked", G_CALLBACK (shell_topbar_new_clicked_cb), topbar);
++
++	return button;
++}
++
++static void
++shell_topbar_set_property (GObject *object,
++			   guint property_id,
++			   const GValue *value,
++			   GParamSpec *pspec)
++{
++	switch (property_id) {
++		case PROP_SHELL_VIEW:
++			g_return_if_fail (E_SHELL_TOPBAR (object)->priv->shell_view == NULL);
++			E_SHELL_TOPBAR (object)->priv->shell_view = g_value_get_object (value);
++			g_object_add_weak_pointer (g_value_get_object (value), &E_SHELL_TOPBAR (object)->priv->shell_view);
++			return;
++	}
++
++	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
++}
++
++static void
++shell_topbar_get_property (GObject *object,
++			   guint property_id,
++			   GValue *value,
++			   GParamSpec *pspec)
++{
++	switch (property_id) {
++		case PROP_SHELL_VIEW:
++			g_value_set_object (value, e_shell_topbar_get_shell_view (E_SHELL_TOPBAR (object)));
++			return;
++	}
++
++	G_OBJECT_WARN_INVALID_PROPERTY_ID (object, property_id, pspec);
++}
++
++static void
++shell_topbar_dispose (GObject *object)
++{
++	EShellTopbar *self = E_SHELL_TOPBAR (object);
++
++	if (self->priv->shell_view) {
++		g_object_remove_weak_pointer (self->priv->shell_view, &self->priv->shell_view);
++		self->priv->shell_view = NULL;
++	}
++
++	g_clear_pointer (&self->priv->new_binding, g_binding_unbind);
++	g_clear_object (&self->priv->new_action);
++
++	/* Chain up to parent's method. */
++	G_OBJECT_CLASS (e_shell_topbar_parent_class)->dispose (object);
++}
++
++static void
++shell_topbar_constructed (GObject *object)
++{
++	EShellTopbar *self = E_SHELL_TOPBAR (object);
++	EShellView *shell_view;
++	PangoAttrList *attrs;
++	GtkWidget *box, *widget;
++
++	/* Chain up to parent's method. */
++	G_OBJECT_CLASS (e_shell_topbar_parent_class)->constructed (object);
++
++	shell_view = e_shell_topbar_get_shell_view (self);
++	g_return_if_fail (E_IS_SHELL_VIEW (shell_view));
++
++	gtk_orientable_set_orientation (GTK_ORIENTABLE (self), GTK_ORIENTATION_HORIZONTAL);
++	gtk_box_set_spacing (GTK_BOX (self), 0);
++	gtk_widget_set_size_request (GTK_WIDGET (self), -1, TOPBAR_HEIGHT);
++	gtk_widget_set_name (GTK_WIDGET (self), "dx-topbar");
++	shell_topbar_add_class (GTK_WIDGET (self), "dx-topbar");
++
++	/* Brand: the view switcher, as wide as the side bar below it */
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++	gtk_widget_set_margin_start (box, BRAND_MARGIN);
++	gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
++	shell_topbar_add_class (box, "dx-topbar-brand");
++	gtk_box_pack_start (GTK_BOX (box), shell_topbar_create_brand (self, shell_view), FALSE, FALSE, 0);
++	gtk_box_pack_start (GTK_BOX (self), box, FALSE, FALSE, 0);
++	gtk_widget_show (box);
++	self->priv->brand_box = box;
++
++	/* Title and subtitle */
++	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++	gtk_widget_set_margin_start (box, 20);
++	gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
++	shell_topbar_add_class (box, "dx-topbar-titles");
++	gtk_box_pack_start (GTK_BOX (self), box, FALSE, FALSE, 0);
++	gtk_widget_show (box);
++
++	widget = gtk_label_new (E_SHELL_VIEW_GET_CLASS (shell_view)->label);
++	gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++	gtk_label_set_ellipsize (GTK_LABEL (widget), PANGO_ELLIPSIZE_END);
++	gtk_label_set_max_width_chars (GTK_LABEL (widget), 32);
++	shell_topbar_add_class (widget, "dx-topbar-title");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++	gtk_widget_show (widget);
++	self->priv->title_label = widget;
++
++	widget = gtk_label_new (NULL);
++	gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++	gtk_label_set_ellipsize (GTK_LABEL (widget), PANGO_ELLIPSIZE_END);
++	gtk_label_set_max_width_chars (GTK_LABEL (widget), 40);
++	gtk_widget_set_no_show_all (widget, TRUE);
++	shell_topbar_add_class (widget, "dx-topbar-subtitle");
++	shell_topbar_add_class (widget, "dim-label");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++	self->priv->subtitle_label = widget;
++
++	/* Counts in tabular figures, so they do not jitter as they change */
++	attrs = pango_attr_list_new ();
++	pango_attr_list_insert (attrs, pango_attr_font_features_new ("tnum 1"));
++	gtk_label_set_attributes (GTK_LABEL (widget), attrs);
++	pango_attr_list_unref (attrs);
++
++	/* The view's own actions */
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
++	gtk_widget_set_margin_start (box, 16);
++	gtk_widget_set_halign (box, GTK_ALIGN_START);
++	gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
++	shell_topbar_add_class (box, "dx-topbar-actions");
++	gtk_box_pack_start (GTK_BOX (self), box, TRUE, TRUE, 0);
++	gtk_widget_show (box);
++	self->priv->actions_box = box;
++
++	/* Search; e_shell_topbar_set_search() fills it */
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++	gtk_widget_set_margin_start (box, 12);
++	gtk_widget_set_size_request (box, 280, -1);
++	gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
++	gtk_widget_set_no_show_all (box, TRUE);
++	shell_topbar_add_class (box, "dx-topbar-search");
++	gtk_box_pack_start (GTK_BOX (self), box, FALSE, FALSE, 0);
++	self->priv->search_box = box;
++
++	/* New */
++	widget = shell_topbar_create_new_button (self);
++	gtk_widget_set_margin_start (widget, 10);
++	gtk_widget_set_valign (widget, GTK_ALIGN_CENTER);
++	gtk_box_pack_start (GTK_BOX (self), widget, FALSE, FALSE, 0);
++	self->priv->new_button = widget;
++
++	/* ⋮ */
++	widget = shell_topbar_create_more_button (shell_view);
++	gtk_widget_set_margin_start (widget, 4);
++	gtk_widget_set_margin_end (widget, 12);
++	gtk_widget_set_valign (widget, GTK_ALIGN_CENTER);
++	gtk_box_pack_start (GTK_BOX (self), widget, FALSE, FALSE, 0);
++}
++
++static void
++e_shell_topbar_class_init (EShellTopbarClass *class)
++{
++	GObjectClass *object_class;
++
++	object_class = G_OBJECT_CLASS (class);
++	object_class->set_property = shell_topbar_set_property;
++	object_class->get_property = shell_topbar_get_property;
++	object_class->dispose = shell_topbar_dispose;
++	object_class->constructed = shell_topbar_constructed;
++
++	/**
++	 * EShellTopbar:shell-view
++	 *
++	 * The #EShellView to which the top bar belongs.
++	 **/
++	properties[PROP_SHELL_VIEW] =
++		g_param_spec_object (
++			"shell-view", NULL, NULL,
++			E_TYPE_SHELL_VIEW,
++			G_PARAM_READWRITE |
++			G_PARAM_CONSTRUCT_ONLY |
++			G_PARAM_STATIC_STRINGS);
++
++	g_object_class_install_properties (object_class, N_PROPS, properties);
++}
++
++static void
++e_shell_topbar_init (EShellTopbar *topbar)
++{
++	topbar->priv = e_shell_topbar_get_instance_private (topbar);
++}
++
++/**
++ * e_shell_topbar_get_enabled:
++ *
++ * Returns whether shell views show an #EShellTopbar instead of the icon rail
++ * and the search row: the "dx-topbar" key of org.gnome.evolution.shell,
++ * on when the schema does not have it, and never with a header bar.
++ *
++ * Returns: whether the top bar is used
++ *
++ * Since: 3.62
++ **/
++gboolean
++e_shell_topbar_get_enabled (void)
++{
++	GSettingsSchema *schema = NULL;
++	GSettings *settings;
++	gboolean enabled = TRUE;
++
++	if (e_util_get_use_header_bar ())
++		return FALSE;
++
++	settings = e_util_ref_settings ("org.gnome.evolution.shell");
++	g_object_get (settings, "settings-schema", &schema, NULL);
++
++	if (schema && g_settings_schema_has_key (schema, "dx-topbar"))
++		enabled = g_settings_get_boolean (settings, "dx-topbar");
++
++	g_clear_pointer (&schema, g_settings_schema_unref);
++	g_clear_object (&settings);
++
++	return enabled;
++}
++
++/**
++ * e_shell_topbar_new:
++ * @shell_view: an #EShellView
++ *
++ * Creates a new #EShellTopbar for @shell_view.
++ *
++ * Returns: a new #EShellTopbar
++ *
++ * Since: 3.62
++ **/
++GtkWidget *
++e_shell_topbar_new (EShellView *shell_view)
++{
++	g_return_val_if_fail (E_IS_SHELL_VIEW (shell_view), NULL);
++
++	return g_object_new (E_TYPE_SHELL_TOPBAR, "shell-view", shell_view, NULL);
++}
++
++EShellView *
++e_shell_topbar_get_shell_view (EShellTopbar *topbar)
++{
++	g_return_val_if_fail (E_IS_SHELL_TOPBAR (topbar), NULL);
++
++	return topbar->priv->shell_view;
++}
++
++/**
++ * e_shell_topbar_set_title:
++ * @topbar: an #EShellTopbar
++ * @title: (nullable): the title
++ *
++ * Sets the title, like the folder name. From then on the view's title no
++ * longer replaces it (see e_shell_topbar_set_default_title()).
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_topbar_set_title (EShellTopbar *topbar,
++			  const gchar *title)
++{
++	g_return_if_fail (E_IS_SHELL_TOPBAR (topbar));
++
++	topbar->priv->title_set = TRUE;
++
++	gtk_label_set_text (GTK_LABEL (topbar->priv->title_label), title ? title : "");
++}
++
++/**
++ * e_shell_topbar_set_default_title:
++ * @topbar: an #EShellTopbar
++ * @title: (nullable): the title
++ *
++ * Sets the title, unless e_shell_topbar_set_title() was used already.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_topbar_set_default_title (EShellTopbar *topbar,
++				  const gchar *title)
++{
++	g_return_if_fail (E_IS_SHELL_TOPBAR (topbar));
++
++	if (!topbar->priv->title_set && title && *title)
++		gtk_label_set_text (GTK_LABEL (topbar->priv->title_label), title);
++}
++
++/**
++ * e_shell_topbar_set_subtitle:
++ * @topbar: an #EShellTopbar
++ * @subtitle: (nullable): the subtitle, like the message counts
++ *
++ * Sets the line under the title; %NULL or an empty string hides it.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_topbar_set_subtitle (EShellTopbar *topbar,
++			     const gchar *subtitle)
++{
++	g_return_if_fail (E_IS_SHELL_TOPBAR (topbar));
++
++	gtk_label_set_text (GTK_LABEL (topbar->priv->subtitle_label), subtitle ? subtitle : "");
++	gtk_widget_set_visible (topbar->priv->subtitle_label, subtitle && *subtitle);
++}
++
++/**
++ * e_shell_topbar_add_action:
++ * @topbar: an #EShellTopbar
++ * @action: an #EUIAction of the topbar's shell view
++ * @icon_name: the icon to show
++ * @fallback_icon_name: (nullable): an icon used when the theme lacks @icon_name
++ * @tooltip: (nullable): a tooltip, or %NULL to use the @action's
++ *
++ * Adds a flat icon button which activates @action and follows its
++ * sensitivity.
++ *
++ * Returns: (transfer none): the new button
++ *
++ * Since: 3.62
++ **/
++GtkWidget *
++e_shell_topbar_add_action (EShellTopbar *topbar,
++			   EUIAction *action,
++			   const gchar *icon_name,
++			   const gchar *fallback_icon_name,
++			   const gchar *tooltip)
++{
++	GtkWidget *button;
++	gchar *detailed;
++
++	g_return_val_if_fail (E_IS_SHELL_TOPBAR (topbar), NULL);
++	g_return_val_if_fail (E_IS_UI_ACTION (action), NULL);
++
++	button = gtk_button_new ();
++	gtk_button_set_image (GTK_BUTTON (button), shell_topbar_image_new (icon_name, fallback_icon_name));
++	gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++	gtk_widget_set_focus_on_click (button, FALSE);
++	gtk_widget_set_tooltip_text (button, tooltip ? tooltip : e_ui_action_get_tooltip (action));
++	shell_topbar_add_class (button, "flat");
++	shell_topbar_add_class (button, "image-button");
++	shell_topbar_add_class (button, "dx-topbar-button");
++
++	/* GtkActionable keeps the sensitivity in sync with the action */
++	detailed = g_strconcat (e_ui_action_get_map_name (action), ".", g_action_get_name (G_ACTION (action)), NULL);
++	gtk_actionable_set_action_name (GTK_ACTIONABLE (button), detailed);
++	g_free (detailed);
++
++	gtk_box_pack_start (GTK_BOX (topbar->priv->actions_box), button, FALSE, FALSE, 0);
++	gtk_widget_show (button);
++
++	return button;
++}
++
++/**
++ * e_shell_topbar_add_menu:
++ * @topbar: an #EShellTopbar
++ * @menu: a #GMenuModel
++ * @icon_name: the icon to show
++ * @fallback_icon_name: (nullable): an icon used when the theme lacks @icon_name
++ * @tooltip: (nullable): a tooltip
++ * @sensitivity_action: (nullable): an #EUIAction whose sensitivity the button follows
++ *
++ * Adds a flat icon button which opens @menu.
++ *
++ * Returns: (transfer none): the new button
++ *
++ * Since: 3.62
++ **/
++GtkWidget *
++e_shell_topbar_add_menu (EShellTopbar *topbar,
++			 GMenuModel *menu,
++			 const gchar *icon_name,
++			 const gchar *fallback_icon_name,
++			 const gchar *tooltip,
++			 EUIAction *sensitivity_action)
++{
++	GtkWidget *button;
++
++	g_return_val_if_fail (E_IS_SHELL_TOPBAR (topbar), NULL);
++	g_return_val_if_fail (G_IS_MENU_MODEL (menu), NULL);
++
++	button = gtk_menu_button_new ();
++	gtk_menu_button_set_use_popover (GTK_MENU_BUTTON (button), FALSE);
++	gtk_menu_button_set_menu_model (GTK_MENU_BUTTON (button), menu);
++	gtk_button_set_image (GTK_BUTTON (button), shell_topbar_image_new (icon_name, fallback_icon_name));
++	gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++	gtk_widget_set_focus_on_click (button, FALSE);
++	gtk_widget_set_tooltip_text (button, tooltip);
++	shell_topbar_add_class (button, "flat");
++	shell_topbar_add_class (button, "image-button");
++	shell_topbar_add_class (button, "dx-topbar-button");
++
++	if (sensitivity_action) {
++		e_binding_bind_property (
++			sensitivity_action, "enabled",
++			button, "sensitive",
++			G_BINDING_SYNC_CREATE);
++	}
++
++	gtk_box_pack_start (GTK_BOX (topbar->priv->actions_box), button, FALSE, FALSE, 0);
++	gtk_widget_show (button);
++
++	return button;
++}
++
++/**
++ * e_shell_topbar_add_separator:
++ * @topbar: an #EShellTopbar
++ *
++ * Adds a short vertical line between groups of action buttons.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_topbar_add_separator (EShellTopbar *topbar)
++{
++	GtkWidget *widget;
++
++	g_return_if_fail (E_IS_SHELL_TOPBAR (topbar));
++
++	widget = gtk_separator_new (GTK_ORIENTATION_VERTICAL);
++	gtk_widget_set_size_request (widget, 1, 20);
++	gtk_widget_set_valign (widget, GTK_ALIGN_CENTER);
++	gtk_widget_set_margin_start (widget, 6);
++	gtk_widget_set_margin_end (widget, 6);
++	shell_topbar_add_class (widget, "dx-topbar-separator");
++	gtk_box_pack_start (GTK_BOX (topbar->priv->actions_box), widget, FALSE, FALSE, 0);
++	gtk_widget_show (widget);
++}
++
++/**
++ * e_shell_topbar_set_search:
++ * @topbar: an #EShellTopbar
++ * @searchbar: the shell view's search bar
++ *
++ * Packs @searchbar into the top bar, followed by a "/" key hint.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_topbar_set_search (EShellTopbar *topbar,
++			   GtkWidget *searchbar)
++{
++	GtkWidget *widget;
++
++	g_return_if_fail (E_IS_SHELL_TOPBAR (topbar));
++	g_return_if_fail (GTK_IS_WIDGET (searchbar));
++	g_return_if_fail (gtk_widget_get_parent (searchbar) == NULL);
++
++	gtk_widget_set_hexpand (searchbar, TRUE);
++	gtk_widget_set_valign (searchbar, GTK_ALIGN_CENTER);
++	gtk_box_pack_start (GTK_BOX (topbar->priv->search_box), searchbar, TRUE, TRUE, 0);
++
++	widget = gtk_label_new ("/");
++	gtk_widget_set_valign (widget, GTK_ALIGN_CENTER);
++	gtk_widget_set_tooltip_text (widget, _("Press / to search"));
++	shell_topbar_add_class (widget, "dx-topbar-kbd");
++	gtk_box_pack_end (GTK_BOX (topbar->priv->search_box), widget, FALSE, FALSE, 0);
++	gtk_widget_show (widget);
++
++	gtk_widget_show (topbar->priv->search_box);
++}
++
++/**
++ * e_shell_topbar_set_new_action:
++ * @topbar: an #EShellTopbar
++ * @action: (nullable): the action of the "New" button
++ *
++ * Sets what the "New" button does, like composing a message; the button
++ * hides while there is no such action.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_topbar_set_new_action (EShellTopbar *topbar,
++			       EUIAction *action)
++{
++	g_return_if_fail (E_IS_SHELL_TOPBAR (topbar));
++
++	if (action == topbar->priv->new_action)
++		return;
++
++	g_clear_pointer (&topbar->priv->new_binding, g_binding_unbind);
++	g_clear_object (&topbar->priv->new_action);
++
++	if (action) {
++		topbar->priv->new_action = g_object_ref (action);
++		topbar->priv->new_binding = e_binding_bind_property (
++			action, "enabled",
++			topbar->priv->new_button, "sensitive",
++			G_BINDING_SYNC_CREATE);
++
++		gtk_widget_set_tooltip_text (topbar->priv->new_button, e_ui_action_get_tooltip (action));
++	}
++
++	gtk_widget_set_visible (topbar->priv->new_button, action != NULL);
++}
++
++/**
++ * e_shell_topbar_set_brand_width:
++ * @topbar: an #EShellTopbar
++ * @width: the side bar width, or -1
++ *
++ * Makes the brand as wide as the side bar below it, so that the title
++ * starts over the next pane; -1 lets the brand take its natural width.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_topbar_set_brand_width (EShellTopbar *topbar,
++				gint width)
++{
++	gint current = -1;
++
++	g_return_if_fail (E_IS_SHELL_TOPBAR (topbar));
++
++	if (width > 0)
++		width = MAX (width - BRAND_MARGIN, 0);
++	else
++		width = -1;
++
++	/* Called as the pane moves; skip needless resizes */
++	gtk_widget_get_size_request (topbar->priv->brand_box, &current, NULL);
++	if (current != width)
++		gtk_widget_set_size_request (topbar->priv->brand_box, width, -1);
++}
+diff --git a/src/shell/e-shell-topbar.h b/src/shell/e-shell-topbar.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..17dc7d7609bd1476040dc629564485ca7f5d0e6f
+--- /dev/null
++++ b/src/shell/e-shell-topbar.h
+@@ -0,0 +1,87 @@
++/*
++ * SPDX-FileCopyrightText: (C) 2026 dxbh-evolution-mail
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#ifndef E_SHELL_TOPBAR_H
++#define E_SHELL_TOPBAR_H
++
++#include <shell/e-shell-common.h>
++#include <shell/e-shell-view.h>
++
++/* Standard GObject macros */
++#define E_TYPE_SHELL_TOPBAR \
++	(e_shell_topbar_get_type ())
++#define E_SHELL_TOPBAR(obj) \
++	(G_TYPE_CHECK_INSTANCE_CAST \
++	((obj), E_TYPE_SHELL_TOPBAR, EShellTopbar))
++#define E_SHELL_TOPBAR_CLASS(cls) \
++	(G_TYPE_CHECK_CLASS_CAST \
++	((cls), E_TYPE_SHELL_TOPBAR, EShellTopbarClass))
++#define E_IS_SHELL_TOPBAR(obj) \
++	(G_TYPE_CHECK_INSTANCE_TYPE \
++	((obj), E_TYPE_SHELL_TOPBAR))
++#define E_IS_SHELL_TOPBAR_CLASS(cls) \
++	(G_TYPE_CHECK_CLASS_TYPE \
++	((cls), E_TYPE_SHELL_TOPBAR))
++#define E_SHELL_TOPBAR_GET_CLASS(obj) \
++	(G_TYPE_INSTANCE_GET_CLASS \
++	((obj), E_TYPE_SHELL_TOPBAR, EShellTopbarClass))
++
++G_BEGIN_DECLS
++
++typedef struct _EShellTopbar EShellTopbar;
++typedef struct _EShellTopbarClass EShellTopbarClass;
++typedef struct _EShellTopbarPrivate EShellTopbarPrivate;
++
++/**
++ * EShellTopbar:
++ *
++ * Contains only private data that should be read and manipulated using the
++ * functions below.
++ **/
++struct _EShellTopbar {
++	GtkBox parent;
++	EShellTopbarPrivate *priv;
++};
++
++struct _EShellTopbarClass {
++	GtkBoxClass parent_class;
++};
++
++GType		e_shell_topbar_get_type		(void);
++gboolean	e_shell_topbar_get_enabled	(void);
++GtkWidget *	e_shell_topbar_new		(EShellView *shell_view);
++EShellView *	e_shell_topbar_get_shell_view	(EShellTopbar *topbar);
++void		e_shell_topbar_set_title	(EShellTopbar *topbar,
++						 const gchar *title);
++void		e_shell_topbar_set_default_title
++						(EShellTopbar *topbar,
++						 const gchar *title);
++void		e_shell_topbar_set_subtitle	(EShellTopbar *topbar,
++						 const gchar *subtitle);
++GtkWidget *	e_shell_topbar_add_action	(EShellTopbar *topbar,
++						 EUIAction *action,
++						 const gchar *icon_name,
++						 const gchar *fallback_icon_name,
++						 const gchar *tooltip);
++GtkWidget *	e_shell_topbar_add_menu		(EShellTopbar *topbar,
++						 GMenuModel *menu,
++						 const gchar *icon_name,
++						 const gchar *fallback_icon_name,
++						 const gchar *tooltip,
++						 EUIAction *sensitivity_action);
++void		e_shell_topbar_add_separator	(EShellTopbar *topbar);
++void		e_shell_topbar_set_search	(EShellTopbar *topbar,
++						 GtkWidget *searchbar);
++void		e_shell_topbar_set_new_action	(EShellTopbar *topbar,
++						 EUIAction *action);
++void		e_shell_topbar_set_brand_width	(EShellTopbar *topbar,
++						 gint width);
++
++/* Implemented in e-shell-view.c */
++EShellTopbar *	e_shell_view_get_topbar		(EShellView *shell_view);
++
++G_END_DECLS
++
++#endif /* E_SHELL_TOPBAR_H */

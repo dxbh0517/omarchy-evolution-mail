@@ -1,0 +1,41 @@
+/* signal — near-black graphite, silver chrome, amber unread. */
+/* SPDX-License-Identifier: MIT */
+/* Palette only: @define-color lines. Rules live in base.css. Token list: docs/DESIGN.md. */
+
+/* Surfaces */
+@define-color dx_window_bg #0e0e0e;
+@define-color dx_view_bg #171717;
+@define-color dx_sidebar_bg #141414;
+@define-color dx_rail_bg #0a0a0a;
+@define-color dx_raised_bg #222222;
+@define-color dx_hover_bg #2e2e2e;
+@define-color dx_selected_bg #2a2a2a;
+
+/* Text */
+@define-color dx_text #fafafa;
+@define-color dx_text_secondary #a3a3a3;
+@define-color dx_selected_fg #fafafa;
+@define-color dx_link #e8e8e8;
+
+/* Lines */
+@define-color dx_border #2a2a2a;
+@define-color dx_separator #2a2a2a;
+
+/* Accent */
+@define-color dx_accent #e8e8e8;
+@define-color dx_on_accent #000000;
+@define-color dx_focus_ring #e8e8e8;
+@define-color dx_unread #f5c518;
+
+/* Status */
+@define-color dx_danger #ff6b61;
+@define-color dx_on_danger #000000;
+@define-color dx_warning #f5c518;
+@define-color dx_success #4cd17a;
+@define-color dx_flag #f5c518;
+
+/* Overlays */
+@define-color dx_tooltip_bg #fafafa;
+@define-color dx_tooltip_fg #0e0e0e;
+@define-color dx_scrollbar #737373;
+@define-color dx_shadow rgba(0,0,0,0.55);

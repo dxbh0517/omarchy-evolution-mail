@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:29:16 -0500
+Subject: [PATCH] mail: quick reply carries the typed text into the reply
+
+Pressing Enter or Send with text opens the reply to the sender with that
+text above the quoted original (top-posted), inserted once the editor has
+loaded the reply body so it is not replaced. An empty field is a plain
+Reply. The field clears once the composer opens and when another message
+is shown, so text never goes to the wrong sender. Sending stays in the
+composer: a hidden send cannot be made reliable (the reply body loads
+asynchronously and sending may still ask questions).
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (quick reply as in the hybrid mockup)
+Patch-Name: mail-quick-reply-text
+---
+ src/mail/e-mail-reply-bar.c | 209 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 207 insertions(+), 2 deletions(-)
+
+diff --git a/src/mail/e-mail-reply-bar.c b/src/mail/e-mail-reply-bar.c
+index 95e046484342602b8a6aa7eb9268bfeecc7b4fd6..074168dfea8af691119cc8102c3c35ee5bb9e3e5 100644
+--- a/src/mail/e-mail-reply-bar.c
++++ b/src/mail/e-mail-reply-bar.c
+@@ -46,6 +46,24 @@ typedef struct {
+ 	gboolean busy; /* a quick reply is being prepared */
+ } ReplyBarData;
+ 
++typedef struct {
++	EMailReader *reader;
++	GWeakRef bar;
++	gchar *text;
++	CamelFolder *folder;
++	CamelMimeMessage *message;
++	const gchar *message_uid; /* camel_pstring */
++	EMailPartList *part_list;
++	EMailPartValidityFlags validity_pgp_sum;
++	EMailPartValidityFlags validity_smime_sum;
++	gboolean is_selection;
++} QuickReplyRequest;
++
++typedef struct {
++	gchar *text;
++	gulong handler_id;
++} QuickReplyInsert;
++
+ static const gchar *quick_reply_chips[] = {
+ 	N_("Thanks!"),
+ 	N_("Sounds good"),
+@@ -186,15 +204,202 @@ quick_reply_update_placeholder (ReplyBarData *data,
+ 	g_free (first_name);
+ }
+ 
++static void
++quick_reply_insert_text (EContentEditor *cnt_editor,
++			 const gchar *text)
++{
++	e_content_editor_insert_content (cnt_editor, text,
++		E_CONTENT_EDITOR_INSERT_CONVERT |
++		E_CONTENT_EDITOR_INSERT_TEXT_PLAIN);
++}
++
++static void
++quick_reply_insert_free (gpointer ptr,
++			 GClosure *closure)
++{
++	QuickReplyInsert *insert = ptr;
++
++	g_free (insert->text);
++	g_free (insert);
++}
++
++static void
++quick_reply_editor_load_finished_cb (EContentEditor *cnt_editor,
++				     QuickReplyInsert *insert)
++{
++	/* The reply body has been handed to the view by now, so the text
++	 * lands at the caret, which top-posting put above the quote. */
++	quick_reply_insert_text (cnt_editor, insert->text);
++	g_signal_handler_disconnect (cnt_editor, insert->handler_id);
++}
++
++static void
++quick_reply_request_free (QuickReplyRequest *request)
++{
++	g_clear_object (&request->reader);
++	g_weak_ref_clear (&request->bar);
++	g_clear_object (&request->folder);
++	g_clear_object (&request->message);
++	g_clear_object (&request->part_list);
++	camel_pstring_free (request->message_uid);
++	g_free (request->text);
++	g_free (request);
++}
++
++/* Ends a quick reply: clears the field when the composer opened with the
++ * text, keeps it otherwise so nothing typed is lost. */
++static void
++quick_reply_request_finish (QuickReplyRequest *request,
++			    gboolean opened)
++{
++	GtkWidget *bar;
++
++	bar = g_weak_ref_get (&request->bar);
++	if (bar) {
++		ReplyBarData *data;
++
++		data = g_object_get_data (G_OBJECT (bar), REPLY_BAR_DATA_KEY);
++		if (data) {
++			data->busy = FALSE;
++
++			if (opened && g_strcmp0 (gtk_entry_get_text (GTK_ENTRY (data->entry)), request->text) == 0)
++				gtk_entry_set_text (GTK_ENTRY (data->entry), "");
++
++			e_mail_reply_bar_sync (bar);
++		}
++
++		g_object_unref (bar);
++	}
++
++	quick_reply_request_free (request);
++}
++
++static void
++quick_reply_composer_created_cb (GObject *source_object,
++				 GAsyncResult *result,
++				 gpointer user_data)
++{
++	QuickReplyRequest *request = user_data;
++	EMsgComposer *composer;
++	EContentEditor *cnt_editor;
++	EMailDisplay *display;
++	guint32 flags;
++	GError *error = NULL;
++
++	composer = e_msg_composer_new_finish (result, &error);
++	if (!composer) {
++		g_warning ("%s: Failed to create msg composer: %s", G_STRFUNC, error ? error->message : "Unknown error");
++		g_clear_error (&error);
++		quick_reply_request_finish (request, FALSE);
++		return;
++	}
++
++	/* Same reply as the stock "Reply" action, but always top-posted, so
++	 * the typed text goes above the quoted original. */
++	flags = E_MAIL_REPLY_FLAG_FORCE_SENDER_REPLY | E_MAIL_REPLY_FLAG_TOP_POSTING;
++
++	display = e_mail_reader_get_mail_display (request->reader);
++	if (!request->is_selection && (!display || e_mail_display_get_skip_insecure_parts (display)))
++		flags |= E_MAIL_REPLY_FLAG_SKIP_INSECURE_PARTS;
++
++	em_utils_reply_to_message (
++		composer, request->message, request->folder, request->message_uid,
++		E_MAIL_REPLY_TO_SENDER, e_mail_reader_get_reply_style (request->reader),
++		request->is_selection ? NULL : request->part_list, NULL, flags);
++
++	em_composer_utils_update_security (composer, request->validity_pgp_sum, request->validity_smime_sum);
++
++	e_mail_reader_composer_created (request->reader, composer, request->message);
++
++	cnt_editor = e_html_editor_get_content_editor (e_msg_composer_get_editor (composer));
++
++	/* While the editor is still loading, the reply body sits in its
++	 * queue and a second insert would replace it: wait for the load. */
++	if (e_content_editor_is_ready (cnt_editor)) {
++		quick_reply_insert_text (cnt_editor, request->text);
++	} else {
++		QuickReplyInsert *insert;
++
++		insert = g_new0 (QuickReplyInsert, 1);
++		insert->text = g_strdup (request->text);
++		insert->handler_id = g_signal_connect_data (
++			cnt_editor, "load-finished",
++			G_CALLBACK (quick_reply_editor_load_finished_cb),
++			insert, quick_reply_insert_free, 0);
++	}
++
++	quick_reply_request_finish (request, TRUE);
++}
++
++static void
++quick_reply_got_message_cb (GObject *source_object,
++			    GAsyncResult *result,
++			    gpointer user_data)
++{
++	QuickReplyRequest *request = user_data;
++	EShellBackend *shell_backend;
++	GError *error = NULL;
++
++	request->message = e_mail_reader_utils_get_selection_or_message_finish (
++		request->reader, result, &request->is_selection, &request->folder,
++		&request->message_uid, &request->part_list,
++		&request->validity_pgp_sum, &request->validity_smime_sum, &error);
++
++	if (!request->message) {
++		if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++			g_warning ("%s: Failed to get message: %s", G_STRFUNC, error ? error->message : "Unknown error");
++		g_clear_error (&error);
++		quick_reply_request_finish (request, FALSE);
++		return;
++	}
++
++	shell_backend = E_SHELL_BACKEND (e_mail_reader_get_backend (request->reader));
++
++	e_msg_composer_new (e_shell_backend_get_shell (shell_backend),
++		quick_reply_composer_created_cb, request);
++}
++
++/* Opens a reply to the sender pre-filled with the field's text. It does
++ * not send headless: em_utils_reply_to_message() always shows the
++ * composer and sending can still ask questions (empty subject, unknown
++ * recipients, encryption), so the user confirms with the composer's Send. */
+ static void
+ quick_reply_submit (ReplyBarData *data)
+ {
++	QuickReplyRequest *request;
++	GtkWidget *message_list;
++	gchar *text;
++
+ 	if (data->busy || !data->has_message ||
+ 	    !reply_bar_action_sensitive (data, "mail-reply-sender"))
+ 		return;
+ 
+-	/* Opens the reply; carrying the typed text into it comes next. */
+-	reply_bar_activate_action (data, "mail-reply-sender");
++	text = g_strdup (gtk_entry_get_text (GTK_ENTRY (data->entry)));
++	g_strstrip (text);
++
++	if (!*text) {
++		/* Nothing typed: Send is a plain Reply. */
++		g_free (text);
++		reply_bar_activate_action (data, "mail-reply-sender");
++		return;
++	}
++
++	message_list = e_mail_reader_get_message_list (data->reader);
++	if (!IS_MESSAGE_LIST (message_list) || !MESSAGE_LIST (message_list)->cursor_uid) {
++		g_free (text);
++		return;
++	}
++
++	request = g_new0 (QuickReplyRequest, 1);
++	request->reader = g_object_ref (data->reader);
++	g_weak_ref_init (&request->bar, data->bar);
++	request->text = text;
++
++	data->busy = TRUE;
++	e_mail_reply_bar_sync (data->bar);
++
++	e_mail_reader_utils_get_selection_or_message (data->reader, NULL, NULL,
++		quick_reply_got_message_cb, request);
+ }
+ 
+ static void

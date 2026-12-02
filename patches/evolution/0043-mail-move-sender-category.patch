@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:35:20 -0500
+Subject: [PATCH] mail: Move Sender To a category from the message menu
+
+A "Move Sender To" submenu (Primary, Transactions, Updates, Promotions)
+in the message context menu stores the choice in dx-category-overrides;
+the tabs re-apply at once.
+
+Upstream-Status: Inappropriate [feature for this distribution]
+Covers: DESIGN.md A4 (category tabs)
+Patch-Name: mail-move-sender-category
+---
+ src/mail/e-mail-reader.c | 92 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 91 insertions(+), 1 deletion(-)
+
+diff --git a/src/mail/e-mail-reader.c b/src/mail/e-mail-reader.c
+index 0b453ca2c1b90fd5872475dbc18a77db948a167c..0dd8183305914a84f2ddd4329595c10d04047156 100644
+--- a/src/mail/e-mail-reader.c
++++ b/src/mail/e-mail-reader.c
+@@ -23,6 +23,7 @@
+ #include "e-mail-enumtypes.h"
+ #include "e-mail-label-dialog.h"
+ #include "e-mail-label-list-store.h"
++#include "e-mail-categories.h"
+ #include "e-mail-notes.h"
+ #include "e-mail-reader-utils.h"
+ #include "e-mail-remote-content-popover.h"
+@@ -868,6 +869,67 @@ action_mail_snooze_cb (EUIAction *action,
+ 	g_ptr_array_unref (uids);
+ }
+ 
++/* "Move Sender To": a per-sender category override; the list header
++ * re-applies its tab filter when the setting changes. */
++static void
++action_mail_move_sender_to_category_cb (EUIAction *action,
++					GVariant *parameter,
++					gpointer user_data)
++{
++	EMailReader *reader = user_data;
++	EMailCategory category;
++	CamelFolder *folder;
++	GPtrArray *uids;
++	GHashTable *done;
++	const gchar *name;
++	guint ii;
++
++	name = g_action_get_name (G_ACTION (action));
++	if (!g_str_has_prefix (name, "mail-dx-category-"))
++		return;
++	category = e_mail_category_from_string (name + strlen ("mail-dx-category-"));
++
++	folder = e_mail_reader_ref_folder (reader);
++	uids = e_mail_reader_get_selected_uids (reader);
++	if (!folder || !uids) {
++		g_clear_object (&folder);
++		g_clear_pointer (&uids, g_ptr_array_unref);
++		return;
++	}
++
++	done = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++
++	for (ii = 0; ii < uids->len; ii++) {
++		CamelMessageInfo *info;
++		CamelInternetAddress *cia;
++		const gchar *addr = NULL;
++
++		info = camel_folder_get_message_info (folder, uids->pdata[ii]);
++		if (!info)
++			continue;
++
++		cia = camel_internet_address_new ();
++		if (camel_address_unformat (CAMEL_ADDRESS (cia), camel_message_info_get_from (info)) > 0 &&
++		    camel_internet_address_get (cia, 0, NULL, &addr) && addr && strchr (addr, '@')) {
++			gchar *key = g_ascii_strdown (addr, -1);
++
++			if (!g_hash_table_contains (done, key)) {
++				e_mail_category_set_override (key, category);
++				g_hash_table_add (done, key);
++			} else {
++				g_free (key);
++			}
++		}
++
++		g_object_unref (cia);
++		g_object_unref (info);
++	}
++
++	g_hash_table_destroy (done);
++	g_ptr_array_unref (uids);
++	g_object_unref (folder);
++}
++
+ static void
+ action_mail_forward_cb (EUIAction *action,
+ 			GVariant *parameter,
+@@ -3261,6 +3323,16 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		{ "mail-snooze-pick", NULL, N_("_Pick Date & Time…"), NULL,
+ 		  N_("Choose when the selected messages come back"), action_mail_snooze_cb, NULL, NULL, NULL },
+ 
++		/* Category overrides; the suffix is the category id */
++		{ "mail-dx-category-primary", NULL, N_("_Primary"), NULL,
++		  N_("Always show mail from this sender in Primary"), action_mail_move_sender_to_category_cb, NULL, NULL, NULL },
++		{ "mail-dx-category-transactions", NULL, N_("_Transactions"), NULL,
++		  N_("Always show mail from this sender in Transactions"), action_mail_move_sender_to_category_cb, NULL, NULL, NULL },
++		{ "mail-dx-category-updates", NULL, N_("_Updates"), NULL,
++		  N_("Always show mail from this sender in Updates"), action_mail_move_sender_to_category_cb, NULL, NULL, NULL },
++		{ "mail-dx-category-promotions", NULL, N_("P_romotions"), NULL,
++		  N_("Always show mail from this sender in Promotions"), action_mail_move_sender_to_category_cb, NULL, NULL, NULL },
++
+ 		{ "mail-forward",
+ 		  "mail-forward",
+ 		  N_("_Forward"),
+@@ -3630,6 +3702,7 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		{ "mail-mark-as-menu", NULL, N_("Mar_k As"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "mail-message-menu", NULL, N_("_Message"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "mail-snooze-menu", "alarm-symbolic", N_("Sn_ooze"), NULL, NULL, NULL, NULL, NULL, NULL },
++		{ "mail-dx-category-menu", NULL, N_("Mo_ve Sender To"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "mail-zoom-menu", NULL, N_("_Zoom"), NULL, NULL, NULL, NULL, NULL, NULL },
+ 		{ "EMailReader::charset-menu", NULL, N_("Ch_aracter Encoding"), NULL, NULL, NULL, "s", "''", charset_menu_change_state_cb },
+ 		{ "EMailReader::mail-reply-group", NULL, N_("_Group Reply"), NULL, NULL, NULL, NULL, NULL, NULL },
+@@ -3684,6 +3757,15 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		  "</placeholder></menu>"
+ 		"</eui>";
+ 	#undef SNOOZE_SUBMENU
++	static const gchar *category_eui =
++		"<eui>"
++		  "<menu id='mail-message-popup' is-popup='true'><placeholder id='mail-message-popup-common-actions'>"
++		    "<submenu action='mail-dx-category-menu'>"
++		      "<item action='mail-dx-category-primary'/><item action='mail-dx-category-transactions'/>"
++		      "<item action='mail-dx-category-updates'/><item action='mail-dx-category-promotions'/>"
++		    "</submenu>"
++		  "</placeholder></menu>"
++		"</eui>";
+ 
+ 	static const struct _secondary_label {
+ 		const gchar *action_name;
+@@ -3746,6 +3828,7 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 		"mail-mark-as-menu",
+ 		"mail-message-menu",
+ 		"mail-snooze-menu",
++		"mail-dx-category-menu",
+ 		"mail-zoom-menu",
+ 		"EMailReader::charset-menu",
+ 		"EMailReader::mail-label-actions",
+@@ -3773,6 +3856,11 @@ e_mail_reader_init_ui_data_default (EMailReader *self)
+ 
+ 	g_clear_error (&local_error);
+ 
++	if (!e_ui_parser_merge_data (e_ui_manager_get_parser (ui_manager), category_eui, -1, &local_error))
++		g_warning ("%s: Failed to merge category menu: %s", G_STRFUNC, local_error ? local_error->message : "Unknown error");
++
++	g_clear_error (&local_error);
++
+ 	priv = E_MAIL_READER_GET_PRIVATE (self);
+ 	priv->reply_group_menu = G_MENU_MODEL (e_ui_manager_create_item (ui_manager, "mail-reply-group-menu"));
+ 	priv->forward_as_menu = G_MENU_MODEL (e_ui_manager_create_item (ui_manager, "mail-forward-as-menu"));
+@@ -5443,7 +5531,9 @@ mail_reader_update_actions (EMailReader *reader,
+ 	gboolean last_message_selected = FALSE;
+ 	const gchar *snooze_actions[] = {
+ 		"mail-snooze-menu", "mail-snooze-later-today", "mail-snooze-tomorrow",
+-		"mail-snooze-weekend", "mail-snooze-next-week", "mail-snooze-pick"
++		"mail-snooze-weekend", "mail-snooze-next-week", "mail-snooze-pick",
++		"mail-dx-category-menu", "mail-dx-category-primary", "mail-dx-category-transactions",
++		"mail-dx-category-updates", "mail-dx-category-promotions"
+ 	};
+ 	guint ii;
+ 

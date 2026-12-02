@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 02:13:07 -0500
+Subject: [PATCH] message-list: sender avatars and relative dates in three-line
+ rows
+
+Put a sender avatar left of the three text lines, give the unread dot,
+clip and date fixed widths so the sender takes the rest, and show
+relative dates.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (rows match the mockups: avatar, relative date)
+Patch-Name: message-list-avatars-relative-dates
+---
+ src/mail/message-list.c | 34 +++++++++++++++++++++++-----------
+ 1 file changed, 23 insertions(+), 11 deletions(-)
+
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 8a548f42f6d3f580d183b0a16a6559795295ec43..cf14c47b506b263adda91bc3d637cb72064dbde8 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -2304,7 +2304,7 @@ create_three_line_composite_cell (gint col)
+ 		"mail-unread-symbolic"	/* unread */
+ 	};
+ 	ECell *cell_vbox, *cell_hbox, *cell_unread, *cell_from, *cell_attach, *cell_date;
+-	ECell *cell_subject, *cell_preview, *cell_tree;
++	ECell *cell_subject, *cell_preview, *cell_tree, *cell_row, *cell_avatar;
+ 
+ 	/* Prefer the distribution's dot icon when the theme ships one. */
+ 	if (gtk_icon_theme_has_icon (gtk_icon_theme_get_default (), "dx-mail-unread-symbolic"))
+@@ -2326,6 +2326,8 @@ create_three_line_composite_cell (gint col)
+ 
+ 	cell_date = e_cell_date_new (NULL, GTK_JUSTIFY_RIGHT);
+ 	e_cell_date_set_format_component (E_CELL_DATE (cell_date), "mail");
++	/* "9:41 AM", "Yesterday", "Monday", "May 21": what phone mail shows. */
++	e_cell_date_set_relative (E_CELL_DATE (cell_date), TRUE);
+ 	g_object_set (
+ 		cell_date,
+ 		"italic-column", COL_ITALIC,
+@@ -2345,10 +2347,12 @@ create_three_line_composite_cell (gint col)
+ 		"italic-column", COL_ITALIC,
+ 		NULL);
+ 
+-	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_unread, COL_UNREAD, 4);
+-	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_from, col, 66);
+-	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_attach, COL_ATTACHMENT, 5);
+-	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_date, COL_SENT, 25);
++	/* Negative sizes are fixed pixels: the dot, clip and date keep their
++	 * width and the sender takes the rest at any list width. */
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_unread, COL_UNREAD, -14);
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_from, col, 100);
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_attach, COL_ATTACHMENT, -18);
++	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_date, COL_SENT, -92);
+ 
+ 	/* Thread expanders live on the first line, like the stock cell. */
+ 	cell_tree = e_cell_tree_new (TRUE, FALSE, cell_hbox);
+@@ -2363,6 +2367,12 @@ create_three_line_composite_cell (gint col)
+ 	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, COL_BODY_PREVIEW);
+ 	g_object_unref (cell_tree);
+ 
++	/* Sender initial on the left, spanning the three lines. */
++	cell_row = e_cell_hbox_new ();
++	cell_avatar = e_cell_avatar_new (34);
++	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_avatar, col, -46);
++	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_vbox, col, 100);
++
+ 	g_object_unref (cell_hbox);
+ 	g_object_unref (cell_unread);
+ 	g_object_unref (cell_attach);
+@@ -2370,21 +2380,23 @@ create_three_line_composite_cell (gint col)
+ 	g_object_unref (cell_date);
+ 	g_object_unref (cell_subject);
+ 	g_object_unref (cell_preview);
++	g_object_unref (cell_avatar);
++	g_object_unref (cell_vbox);
+ 
+ 	/* Same keys as the two-line cell, plus the extra parts, so strike-out
+ 	 * and later styling can reach every text part. */
+-	g_object_set_data (G_OBJECT (cell_vbox), "cell_date", cell_date);
+-	g_object_set_data (G_OBJECT (cell_vbox), "cell_from", cell_from);
++	g_object_set_data (G_OBJECT (cell_row), "cell_date", cell_date);
++	g_object_set_data (G_OBJECT (cell_row), "cell_from", cell_from);
+ 	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell_unread), "dx-unread-dot");
+ 	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell_attach), "dx-row-secondary");
+ 	e_cell_text_set_style_class (E_CELL_TEXT (cell_date), "dx-row-secondary");
+ 	e_cell_text_set_style_class (E_CELL_TEXT (cell_preview), "dx-row-secondary");
+ 
+-	g_object_set_data (G_OBJECT (cell_vbox), "cell_subject", cell_subject);
+-	g_object_set_data (G_OBJECT (cell_vbox), "cell_preview", cell_preview);
+-	g_object_set_data (G_OBJECT (cell_vbox), "cell_unread", cell_unread);
++	g_object_set_data (G_OBJECT (cell_row), "cell_subject", cell_subject);
++	g_object_set_data (G_OBJECT (cell_row), "cell_preview", cell_preview);
++	g_object_set_data (G_OBJECT (cell_row), "cell_unread", cell_unread);
+ 
+-	return cell_vbox;
++	return cell_row;
+ }
+ 
+ static ECell *

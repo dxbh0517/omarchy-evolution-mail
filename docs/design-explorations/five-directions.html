@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Evolution Mail — five directions</title>
+<style>
+/* hallmark: custom (by request) · app screen · job: choose a visual direction
+   critique: five Operate-mode comps; Apple Mail anatomy; Hallmark floor tokens
+   answered: no photo slots — synthetic mail content only */
+:root {
+  --background: transparent;
+  --foreground: #1a1a1a;
+  --muted: #6b6b6b;
+  --card: #ffffff;
+  --border: #e2e2e2;
+  --ring: #0068d6;
+  --primary: #0068d6;
+  --primary-foreground: #ffffff;
+  --accent: #f0f0f0;
+  --accent-foreground: #1a1a1a;
+  --radius: 12px;
+  --font-sans: "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --gap: 12px;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  overflow-x: clip;
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  background: transparent;
+}
+button, a, [tabindex] { outline: none; }
+button:focus-visible, a:focus-visible, .tab:focus-visible, .row:focus-visible, .mail-item:focus-visible, .rail-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+.wrap { max-width: 980px; margin: 0 auto; }
+.intro { padding: 8px 0 16px; }
+.intro h1 {
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  margin: 0 0 6px;
+  overflow-wrap: break-word;
+  min-width: 0;
+}
+.intro p { margin: 0; color: var(--muted); font-size: 0.92rem; line-height: 1.45; max-width: 42rem; }
+
+.tabs {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  margin: 0 0 14px; padding: 0; list-style: none;
+}
+.tab {
+  appearance: none; border: 1px solid var(--border); background: var(--card);
+  color: var(--foreground); border-radius: 999px; padding: 7px 14px;
+  font: inherit; font-size: 0.85rem; cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.tab[aria-selected="true"] {
+  background: var(--primary); color: var(--primary-foreground); border-color: transparent;
+}
+.tab:hover:not([aria-selected="true"]) { background: var(--accent); }
+
+.meta {
+  display: grid; gap: 4px; margin: 0 0 12px;
+  font-size: 0.82rem; color: var(--muted); line-height: 1.4;
+}
+.meta strong { color: var(--foreground); font-weight: 600; }
+
+.panel[hidden] { display: none; }
+
+/* Shared mail shell */
+.app {
+  --w-bg: #f5f5f7;
+  --rail: #ebebed;
+  --sidebar: #f0f0f2;
+  --view: #ffffff;
+  --raised: #ffffff;
+  --hover: #e8e8ea;
+  --selected: #d6e6fa;
+  --text: #1d1d1f;
+  --text2: #6e6e73;
+  --sep: #d2d2d7;
+  --accent-c: #0068d6;
+  --on-accent: #ffffff;
+  --unread: #0068d6;
+  --danger: #c0341d;
+  --row-h: 64px;
+  --radius-ctl: 8px;
+  background: var(--w-bg);
+  color: var(--text);
+  border: 1px solid var(--sep);
+  border-radius: var(--radius);
+  overflow: clip;
+  min-height: 520px;
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+.app * { color: inherit; }
+.chrome {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px; border-bottom: 1px solid var(--sep);
+  background: var(--w-bg);
+}
+.traffic { display: flex; gap: 6px; }
+.traffic i {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: color-mix(in srgb, var(--text2) 35%, transparent);
+  display: block;
+}
+.search {
+  flex: 1; max-width: 280px; margin-left: auto;
+  background: var(--raised); border: 1px solid var(--sep);
+  border-radius: 999px; padding: 6px 12px; font-size: 0.8rem; color: var(--text2);
+}
+.toolbar { display: flex; gap: 6px; }
+.tbtn {
+  appearance: none; border: 0; background: transparent; color: var(--text);
+  border-radius: var(--radius-ctl); padding: 6px 10px; font: inherit; font-size: 0.8rem;
+  cursor: pointer; transition: background-color 120ms ease;
+}
+.tbtn:hover { background: var(--hover); }
+.tbtn.primary { background: var(--accent-c); color: var(--on-accent); }
+.tbtn.primary:hover { filter: brightness(1.05); }
+
+.body {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 168px) minmax(0, 1.05fr) minmax(0, 1.35fr) minmax(0, 148px);
+  min-height: 0;
+}
+.rail {
+  background: var(--rail); border-right: 1px solid var(--sep);
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0;
+}
+.rail-btn {
+  width: 36px; height: 36px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--text2); cursor: pointer;
+  display: grid; place-items: center; transition: background-color 120ms ease, color 120ms ease;
+}
+.rail-btn[aria-current="page"] { background: var(--selected); color: var(--accent-c); }
+.rail-btn:hover { background: var(--hover); }
+.rail-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+.sidebar {
+  background: var(--sidebar); border-right: 1px solid var(--sep);
+  padding: 12px 8px; overflow: auto; min-width: 0;
+}
+.sec {
+  font-size: 0.68rem; color: var(--text2); margin: 10px 8px 4px;
+  text-transform: none; letter-spacing: 0; font-weight: 600;
+}
+.mail-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 8px; border-radius: 8px; font-size: 0.8rem;
+  cursor: pointer; border: 0; background: transparent; width: 100%; text-align: left;
+  transition: background-color 120ms ease;
+}
+.mail-item:hover { background: var(--hover); }
+.mail-item[aria-current="true"] { background: var(--selected); color: var(--accent-c); font-weight: 600; }
+.mail-item .count { margin-left: auto; color: var(--text2); font-variant-numeric: tabular-nums; font-size: 0.75rem; }
+.mail-item[aria-current="true"] .count { color: var(--accent-c); }
+
+.list {
+  background: var(--view); border-right: 1px solid var(--sep);
+  overflow: auto; min-width: 0;
+}
+.row {
+  display: grid; grid-template-columns: 10px 1fr; gap: 8px;
+  padding: 10px 12px; border-bottom: 1px solid var(--sep);
+  cursor: pointer; min-height: var(--row-h); align-items: start;
+  transition: background-color 120ms ease;
+}
+.row:hover { background: var(--hover); }
+.row[aria-selected="true"] { background: color-mix(in srgb, var(--accent-c) 14%, var(--view)); }
+.dot {
+  width: 7px; height: 7px; border-radius: 50%; margin-top: 6px;
+  background: var(--unread);
+}
+.row:not(.unread) .dot { background: transparent; }
+.r1 { display: flex; justify-content: space-between; gap: 8px; font-size: 0.82rem; font-weight: 600; }
+.r1 time { color: var(--text2); font-weight: 500; font-size: 0.72rem; white-space: nowrap; }
+.r2 { font-size: 0.8rem; margin-top: 2px; }
+.r3 {
+  font-size: 0.75rem; color: var(--text2); margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.row.unread .r1, .row.unread .r2 { font-weight: 650; }
+
+.reader {
+  background: var(--view); min-width: 0; display: flex; flex-direction: column;
+  overflow: auto;
+}
+.reader-h {
+  padding: 16px 18px 12px; border-bottom: 1px solid var(--sep);
+}
+.reader-h h2 {
+  margin: 0 0 8px; font-family: var(--font-display);
+  font-size: 1.15rem; font-weight: 600; letter-spacing: -0.02em;
+  overflow-wrap: break-word; min-width: 0;
+}
+.reader-meta { font-size: 0.78rem; color: var(--text2); display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.reader-body {
+  padding: 16px 18px 24px; font-size: 0.9rem; line-height: 1.55;
+  max-width: 38rem;
+}
+.reader-body p { margin: 0 0 0.9em; }
+.remote {
+  margin: 12px 18px 0; padding: 8px 12px; border-radius: 8px;
+  background: var(--raised); border: 1px solid var(--sep);
+  font-size: 0.75rem; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.remote button {
+  appearance: none; border: 0; background: var(--accent-c); color: var(--on-accent);
+  border-radius: 6px; padding: 5px 10px; font: inherit; font-size: 0.75rem; cursor: pointer;
+}
+
+.myday {
+  background: var(--sidebar); border-left: 0;
+  padding: 12px 10px; overflow: auto; min-width: 0;
+}
+.myday h3 { margin: 0 0 10px; font-size: 0.85rem; font-weight: 650; }
+.event {
+  padding: 8px; border-radius: 8px; background: var(--view);
+  border: 1px solid var(--sep); margin-bottom: 8px; font-size: 0.75rem;
+}
+.event time { display: block; color: var(--text2); margin-bottom: 2px; font-size: 0.7rem; }
+
+/* —— Direction tokens —— */
+.app.clear-day {
+  --w-bg: #f5f5f7; --rail: #e8e8ed; --sidebar: #efeff4; --view: #ffffff;
+  --raised: #ffffff; --hover: #e5e5ea; --selected: #d6e8ff;
+  --text: #1d1d1f; --text2: #6e6e73; --sep: #d2d2d7;
+  --accent-c: #0068d6; --on-accent: #ffffff; --unread: #0068d6;
+}
+.app.night-desk {
+  --w-bg: #1c1c1e; --rail: #161618; --sidebar: #232326; --view: #2c2c2e;
+  --raised: #3a3a3c; --hover: #3a3a3c; --selected: #1e3a5f;
+  --text: #f5f5f7; --text2: #a1a1a6; --sep: #3a3a3c;
+  --accent-c: #2a72e0; --on-accent: #ffffff; --unread: #5b9cff;
+}
+.app.harbor {
+  --w-bg: #eef3f5; --rail: #e2eaee; --sidebar: #e8eef1; --view: #fbfcfd;
+  --raised: #ffffff; --hover: #dde7ec; --selected: #cfe6e4;
+  --text: #15252b; --text2: #5a7078; --sep: #c9d6dc;
+  --accent-c: #0f7a72; --on-accent: #ffffff; --unread: #0f7a72;
+  --radius-ctl: 10px;
+}
+.app.ink-bone {
+  --w-bg: #f4f1ec; --rail: #ebe6df; --sidebar: #f0ebe4; --view: #faf8f5;
+  --raised: #ffffff; --hover: #e7e0d6; --selected: #ddd4c6;
+  --text: #1f1b16; --text2: #6d6458; --sep: #d9d0c4;
+  --accent-c: #2f3b48; --on-accent: #faf8f5; --unread: #8b4510;
+}
+.app.signal {
+  --w-bg: #0e0e0e; --rail: #0a0a0a; --sidebar: #141414; --view: #171717;
+  --raised: #222222; --hover: #242424; --selected: #2a2a2a;
+  --text: #fafafa; --text2: #a3a3a3; --sep: #2a2a2a;
+  --accent-c: #e8e8e8; --on-accent: #0e0e0e; --unread: #f5c518;
+  --row-h: 56px; --radius-ctl: 4px;
+}
+.app.signal .reader-h h2 { letter-spacing: -0.03em; }
+.app.harbor .row { border-bottom-color: transparent; margin: 2px 6px; border-radius: 10px; }
+.app.harbor .list { padding: 4px 0; }
+.app.ink-bone .reader-body { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, serif; font-size: 0.95rem; line-height: 1.6; }
+.app.signal .tbtn.primary { background: var(--text); color: var(--w-bg); }
+
+.pick {
+  margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--card); font-size: 0.85rem; line-height: 1.45;
+}
+.pick code { font-family: var(--font-mono); font-size: 0.8em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="intro">
+    <h1>Five directions for Evolution Mail</h1>
+    <p>Same Apple Mail anatomy (rail · sidebar · list · reader · My Day). Different surface language. Pick one to carry into the theme tokens.</p>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Design directions">
+    <button class="tab" role="tab" id="t1" aria-controls="p1" aria-selected="true">1 · Clear Day</button>
+    <button class="tab" role="tab" id="t2" aria-controls="p2" aria-selected="false">2 · Night Desk</button>
+    <button class="tab" role="tab" id="t3" aria-controls="p3" aria-selected="false">3 · Harbor</button>
+    <button class="tab" role="tab" id="t4" aria-controls="p4" aria-selected="false">4 · Ink &amp; Bone</button>
+    <button class="tab" role="tab" id="t5" aria-controls="p5" aria-selected="false">5 · Signal</button>
+  </div>
+
+  <section class="panel" id="p1" role="tabpanel" aria-labelledby="t1">
+    <p class="meta"><strong>Clear Day</strong> — light default. Cool greys, system blue, SF-like UI. Closest to Apple Mail and your current <code>daylight</code>.</p>
+    <div class="app clear-day" data-design="clear-day"></div>
+  </section>
+  <section class="panel" id="p2" role="tabpanel" aria-labelledby="t2" hidden>
+    <p class="meta"><strong>Night Desk</strong> — layered charcoal, soft blue accent. Calm after dark; matches <code>nightfall</code> intent.</p>
+    <div class="app night-desk" data-design="night-desk"></div>
+  </section>
+  <section class="panel" id="p3" role="tabpanel" aria-labelledby="t3" hidden>
+    <p class="meta"><strong>Harbor</strong> — misty blue-grey with teal. Rounded rows, quieter chrome. Fresh alternative to blue-on-white.</p>
+    <div class="app harbor" data-design="harbor"></div>
+  </section>
+  <section class="panel" id="p4" role="tabpanel" aria-labelledby="t4" hidden>
+    <p class="meta"><strong>Ink &amp; Bone</strong> — warm paper panes, ink accent, serif reader body. Editorial calm without terracotta cliché.</p>
+    <div class="app ink-bone" data-design="ink-bone"></div>
+  </section>
+  <section class="panel" id="p5" role="tabpanel" aria-labelledby="t5" hidden>
+    <p class="meta"><strong>Signal</strong> — near-black graphite, silver chrome, amber unread. High contrast, denser rows, sharper corners.</p>
+    <div class="app signal" data-design="signal"></div>
+  </section>
+
+  <p class="pick">Tell me a number (1–5), or mix (“Harbor surfaces + Clear Day accent”). I will map it onto <code>data/themes/*.css</code> and the running app.</p>
+</div>
+
+<script>
+const icons = {
+  mail: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4z"/><path d="m4 7 8 6 8-6"/></svg>',
+  cal: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/></svg>',
+  people: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.5-5 6-5s6 2 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16 19c0-2 1.2-3.5 3.5-4"/></svg>',
+  tasks: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="m4 6 1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17"/></svg>'
+};
+
+const messages = [
+  { from: "Alex Rivera", sub: "Q4 roadmap notes", preview: "Attached the outline we walked through yesterday—flag anything before Thursday.", time: "9:41 AM", unread: true, selected: true },
+  { from: "Omarchy Updates", sub: "Plugin tips for Quattro", preview: "Bar widgets can sit in right, tray, or centerEnd. Placement sticks across restarts.", time: "Yesterday", unread: true },
+  { from: "Jordan Lee", sub: "Re: lunch next week", preview: "Thursday works. Let’s do the place by the river if the weather holds.", time: "Mon", unread: false },
+  { from: "Design Guild", sub: "Critique slots open", preview: "Three thirty-minute slots left this Friday. Book in the usual sheet.", time: "Sun", unread: false },
+  { from: "Billing", sub: "Receipt for November", preview: "Your payment of $0.00 for Evolution Mail plugin hosting was recorded.", time: "Nov 12", unread: false }
+];
+
+function shellHTML() {
+  return `
+    <div class="chrome">
+      <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="toolbar">
+        <button class="tbtn primary" type="button">New message</button>
+        <button class="tbtn" type="button">Get mail</button>
+      </div>
+      <div class="search" role="search">Search mail</div>
+    </div>
+    <div class="body">
+      <nav class="rail" aria-label="Apps">
+        <button class="rail-btn" aria-current="page" aria-label="Mail">${icons.mail}</button>
+        <button class="rail-btn" aria-label="Calendar">${icons.cal}</button>
+        <button class="rail-btn" aria-label="Contacts">${icons.people}</button>
+        <button class="rail-btn" aria-label="Tasks">${icons.tasks}</button>
+      </nav>
+      <aside class="sidebar" aria-label="Mailboxes">
+        <div class="sec">Favorites</div>
+        <button class="mail-item" aria-current="true" type="button">Inbox <span class="count">2</span></button>
+        <button class="mail-item" type="button">Sent</button>
+        <button class="mail-item" type="button">Flagged <span class="count">1</span></button>
+        <div class="sec">Mailboxes</div>
+        <button class="mail-item" type="button">Archive</button>
+        <button class="mail-item" type="button">Drafts</button>
+        <button class="mail-item" type="button">Junk</button>
+      </aside>
+      <div class="list" role="listbox" aria-label="Messages">
+        ${messages.map((m,i) => `
+          <div class="row${m.unread ? " unread" : ""}" role="option" aria-selected="${m.selected ? "true" : "false"}" tabindex="0">
+            <span class="dot" aria-hidden="true"></span>
+            <div>
+              <div class="r1"><span>${m.from}</span><time>${m.time}</time></div>
+              <div class="r2">${m.sub}</div>
+              <div class="r3">${m.preview}</div>
+            </div>
+          </div>`).join("")}
+      </div>
+      <article class="reader">
+        <header class="reader-h">
+          <h2>Q4 roadmap notes</h2>
+          <div class="reader-meta">
+            <span>Alex Rivera &lt;alex@example.com&gt;</span>
+            <span>To: you@omarchy.local</span>
+            <time>Today, 9:41 AM</time>
+          </div>
+        </header>
+        <div class="remote">
+          <span>Blocked remote images from cdn.example.com</span>
+          <button type="button">Always load from example.com</button>
+        </div>
+        <div class="reader-body">
+          <p>Hi — attached the outline we walked through yesterday. The three bets for Q4 are still the same; I tightened the wording on the middle one.</p>
+          <p>Flag anything before Thursday and I’ll fold it into the deck.</p>
+          <p>Alex</p>
+        </div>
+      </article>
+      <aside class="myday" aria-label="My Day">
+        <h3>My Day</h3>
+        <div class="event"><time>10:00</time>Design critique</div>
+        <div class="event"><time>13:30</time>Plugin sync</div>
+        <div class="event"><time>16:00</time>Write release notes</div>
+      </aside>
+    </div>`;
+}
+
+document.querySelectorAll(".app").forEach((el) => { el.innerHTML = shellHTML(); });
+
+const tabs = [...document.querySelectorAll(".tab")];
+const panels = tabs.map((t) => document.getElementById(t.getAttribute("aria-controls")));
+tabs.forEach((tab, i) => {
+  tab.addEventListener("click", () => {
+    tabs.forEach((t, j) => {
+      t.setAttribute("aria-selected", String(j === i));
+      panels[j].hidden = j !== i;
+    });
+  });
+});
+</script>
+</body>
+</html>

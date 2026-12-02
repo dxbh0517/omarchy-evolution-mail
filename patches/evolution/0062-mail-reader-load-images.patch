@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 17:47:23 -0500
+Subject: [PATCH] mail: Load images button in the reader header
+
+While remote content is blocked, the compact reader header shows
+"Load images" with a menu to load once or always allow the sender or
+its domain (the remote-content allow list). EMailDisplay gains a
+"skipped-remote-content-changed" signal for it.
+
+Upstream-Status: Inappropriate [dxbh feature]
+Covers: DESIGN.md A5 (reader)
+Patch-Name: mail-reader-load-images
+---
+ src/mail/e-mail-display.c    |  19 +++-
+ src/mail/e-mail-paned-view.c | 165 ++++++++++++++++++++++++++++++++++-
+ 2 files changed, 182 insertions(+), 2 deletions(-)
+
+diff --git a/src/mail/e-mail-display.c b/src/mail/e-mail-display.c
+index a61b4bc59841309c696b7875f3ed9decd66b4ce2..bdb260e81b57f5ca8e4c0959afa82a6a7b0fa463 100644
+--- a/src/mail/e-mail-display.c
++++ b/src/mail/e-mail-display.c
+@@ -106,6 +106,7 @@ static GParamSpec *properties[N_PROPS] = { NULL, };
+ enum {
+ 	REMOTE_CONTENT_CLICKED,
+ 	AUTOCRYPT_IMPORT_CLICKED,
++	SKIPPED_REMOTE_CONTENT_CHANGED,
+ 	LAST_SIGNAL
+ };
+ 
+@@ -151,7 +152,12 @@ open_with_data_free (gpointer ptr)
+ static void
+ mail_display_update_remote_content_buttons (EMailDisplay *self)
+ {
+-	if (e_mail_display_has_skipped_remote_content_sites (self)) {
++	/* Lets a reader header show its own "Load images" button. */
++	g_signal_emit (self, signals[SKIPPED_REMOTE_CONTENT_CHANGED], 0);
++
++	/* The compact reader header has its own button, so the in-page one stays hidden. */
++	if (!self->priv->headers_compact &&
++	    e_mail_display_has_skipped_remote_content_sites (self)) {
+ 		EWebView *web_view = E_WEB_VIEW (self);
+ 
+ 		e_web_view_jsc_set_element_hidden (WEBKIT_WEB_VIEW (web_view),
+@@ -211,6 +217,8 @@ e_mail_display_cleanup_skipped_uris (EMailDisplay *mail_display)
+ 	g_mutex_lock (&mail_display->priv->remote_content_lock);
+ 	g_hash_table_remove_all (mail_display->priv->skipped_remote_content_sites);
+ 	g_mutex_unlock (&mail_display->priv->remote_content_lock);
++
++	g_signal_emit (mail_display, signals[SKIPPED_REMOTE_CONTENT_CHANGED], 0);
+ }
+ 
+ static gboolean
+@@ -3041,6 +3049,15 @@ e_mail_display_class_init (EMailDisplayClass *class)
+ 		G_TYPE_NONE, 1,
+ 		GDK_TYPE_RECTANGLE);
+ 
++	signals[SKIPPED_REMOTE_CONTENT_CHANGED] = g_signal_new (
++		"skipped-remote-content-changed",
++		G_TYPE_FROM_CLASS (class),
++		G_SIGNAL_RUN_LAST,
++		0,
++		NULL, NULL,
++		NULL,
++		G_TYPE_NONE, 0);
++
+ 	signals[AUTOCRYPT_IMPORT_CLICKED] = g_signal_new (
+ 		"autocrypt-import-clicked",
+ 		G_TYPE_FROM_CLASS (class),
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index 8508a3dceece0c93f73588bcb8e8abef767835cd..f591b7e3b90a21d5c5fb168a59fccc86260fdd7d 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -43,6 +43,9 @@ struct _EMailPanedViewPrivate {
+ 	GtkWidget *reader_date;
+ 	GtkWidget *reader_recipients;
+ 	GtkWidget *reader_star;
++	GtkWidget *reader_load_images; /* box: button + menu button */
++	GtkWidget *reader_load_address_item;
++	GtkWidget *reader_load_domain_item;
+ 	gboolean compact_header;
+ 
+ 	/* Centred placeholder over the preview while nothing is shown. */
+@@ -542,6 +545,99 @@ mail_paned_view_update_reader_empty (EMailPanedView *self)
+ 	gtk_widget_set_visible (self->priv->reader_empty, empty);
+ }
+ 
++/* "Load images" shows only while the displayed message has blocked
++ * remote content. The menu offers to allow the sender's address or
++ * domain for good, using the same allow lists as the stock popover. */
++static void
++mail_paned_view_update_load_images (EMailPanedView *self)
++{
++	EMailPartList *part_list;
++	CamelMimeMessage *message = NULL;
++	CamelInternetAddress *from;
++	const gchar *address = NULL, *at;
++	gchar *label;
++	gboolean visible;
++
++	if (!self->priv->reader_load_images || !self->priv->display)
++		return;
++
++	part_list = e_mail_display_get_part_list (self->priv->display);
++	if (part_list)
++		message = e_mail_part_list_get_message (part_list);
++
++	visible = self->priv->compact_header && message &&
++		e_mail_display_has_skipped_remote_content_sites (self->priv->display);
++
++	gtk_widget_set_visible (self->priv->reader_load_images, visible);
++	if (!visible)
++		return;
++
++	from = camel_mime_message_get_from (message);
++	if (from)
++		camel_internet_address_get (from, 0, NULL, &address);
++
++	if (address && !*address)
++		address = NULL;
++
++	gtk_widget_set_visible (self->priv->reader_load_address_item, address != NULL);
++	if (address) {
++		label = g_strdup_printf (_("Always load from %s"), address);
++		gtk_menu_item_set_label (GTK_MENU_ITEM (self->priv->reader_load_address_item), label);
++		g_free (label);
++		g_object_set_data_full (G_OBJECT (self->priv->reader_load_address_item), "dx-value",
++			g_strdup (address), g_free);
++	}
++
++	at = address ? strchr (address, '@') : NULL;
++	if (at && at != address && at[1]) {
++		label = g_strdup_printf (_("Always load from %s"), at + 1);
++		gtk_menu_item_set_label (GTK_MENU_ITEM (self->priv->reader_load_domain_item), label);
++		g_free (label);
++		/* A leading '@' makes the mail allow list match anyone at that domain. */
++		g_object_set_data_full (G_OBJECT (self->priv->reader_load_domain_item), "dx-value",
++			g_strdup (at), g_free);
++		gtk_widget_show (self->priv->reader_load_domain_item);
++	} else {
++		gtk_widget_hide (self->priv->reader_load_domain_item);
++	}
++}
++
++static void
++mail_paned_view_skipped_remote_content_changed_cb (EMailDisplay *display,
++						   EMailPanedView *self)
++{
++	mail_paned_view_update_load_images (self);
++}
++
++static void
++mail_paned_view_load_images_clicked_cb (GtkWidget *button,
++					EMailPanedView *self)
++{
++	/* Reloads the message with the images allowed; the skipped list is
++	 * then empty, which hides the button again. */
++	e_mail_display_load_images (self->priv->display);
++}
++
++static void
++mail_paned_view_load_images_always_cb (GtkMenuItem *item,
++				       EMailPanedView *self)
++{
++	EMailRemoteContent *remote_content;
++	const gchar *value = g_object_get_data (G_OBJECT (item), "dx-value");
++
++	if (!value || !*value)
++		return;
++
++	remote_content = e_mail_display_ref_remote_content (self->priv->display);
++	if (!remote_content)
++		return;
++
++	e_mail_remote_content_add_mail (remote_content, value);
++	g_object_unref (remote_content);
++
++	e_mail_display_reload (self->priv->display);
++}
++
+ static void
+ mail_paned_view_update_reader_header (EMailPanedView *self)
+ {
+@@ -678,6 +774,7 @@ mail_paned_view_update_reader_header (EMailPanedView *self)
+ 		subject && *subject ? subject : (message ? _("(No Subject)") : ""));
+ 	gtk_widget_set_visible (self->priv->reader_header, visible);
+ 
++	mail_paned_view_update_load_images (self);
+ 	mail_paned_view_update_reader_empty (self);
+ }
+ 
+@@ -942,6 +1039,69 @@ mail_paned_view_create_reader_header (EMailPanedView *self)
+ 	gtk_box_pack_start (GTK_BOX (meta), label, FALSE, FALSE, 0);
+ 	self->priv->reader_date = label;
+ 
++	/* "Load images" to the left of the star, shown only when needed. */
++	row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
++	gtk_widget_set_halign (row, GTK_ALIGN_END);
++	gtk_box_pack_start (GTK_BOX (meta), row, FALSE, FALSE, 0);
++	gtk_widget_show (row);
++
++	{
++		GtkWidget *button, *arrow, *menu, *item;
++
++		self->priv->reader_load_images = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++		gtk_widget_set_no_show_all (self->priv->reader_load_images, TRUE);
++		gtk_style_context_add_class (gtk_widget_get_style_context (self->priv->reader_load_images), "linked");
++		gtk_style_context_add_class (gtk_widget_get_style_context (self->priv->reader_load_images),
++			"dx-reader-load-images-box");
++		gtk_box_pack_start (GTK_BOX (row), self->priv->reader_load_images, FALSE, FALSE, 0);
++
++		button = gtk_button_new_with_label (_("Load images"));
++		gtk_button_set_image (GTK_BUTTON (button),
++			gtk_image_new_from_icon_name ("image-x-generic-symbolic", GTK_ICON_SIZE_BUTTON));
++		gtk_button_set_always_show_image (GTK_BUTTON (button), TRUE);
++		gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++		gtk_widget_set_tooltip_text (button, _("Load the remote images in this message"));
++		gtk_style_context_add_class (gtk_widget_get_style_context (button), "dx-reader-load-images");
++		g_signal_connect (button, "clicked",
++			G_CALLBACK (mail_paned_view_load_images_clicked_cb), self);
++		gtk_box_pack_start (GTK_BOX (self->priv->reader_load_images), button, FALSE, FALSE, 0);
++		gtk_widget_show_all (button);
++
++		menu = gtk_menu_new ();
++
++		item = gtk_menu_item_new_with_label (_("Load images once"));
++		g_signal_connect (item, "activate",
++			G_CALLBACK (mail_paned_view_load_images_clicked_cb), self);
++		gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++
++		item = gtk_menu_item_new_with_label ("");
++		g_signal_connect (item, "activate",
++			G_CALLBACK (mail_paned_view_load_images_always_cb), self);
++		gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++		self->priv->reader_load_address_item = item;
++
++		item = gtk_menu_item_new_with_label ("");
++		g_signal_connect (item, "activate",
++			G_CALLBACK (mail_paned_view_load_images_always_cb), self);
++		gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++		self->priv->reader_load_domain_item = item;
++
++		gtk_widget_show_all (menu);
++		/* Shown by the update, depending on the sender. */
++		gtk_widget_set_no_show_all (self->priv->reader_load_address_item, TRUE);
++		gtk_widget_set_no_show_all (self->priv->reader_load_domain_item, TRUE);
++
++		button = gtk_menu_button_new ();
++		gtk_menu_button_set_popup (GTK_MENU_BUTTON (button), menu);
++		gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
++		gtk_widget_set_tooltip_text (button, _("More options for remote images"));
++		gtk_style_context_add_class (gtk_widget_get_style_context (button), "dx-reader-load-images-menu");
++		arrow = gtk_image_new_from_icon_name ("pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
++		gtk_container_add (GTK_CONTAINER (button), arrow);
++		gtk_box_pack_start (GTK_BOX (self->priv->reader_load_images), button, FALSE, FALSE, 0);
++		gtk_widget_show_all (button);
++	}
++
+ 	self->priv->reader_star = gtk_button_new_from_icon_name ("non-starred-symbolic", GTK_ICON_SIZE_BUTTON);
+ 	gtk_button_set_relief (GTK_BUTTON (self->priv->reader_star), GTK_RELIEF_NONE);
+ 	gtk_widget_set_halign (self->priv->reader_star, GTK_ALIGN_END);
+@@ -949,7 +1109,7 @@ mail_paned_view_create_reader_header (EMailPanedView *self)
+ 	gtk_style_context_add_class (gtk_widget_get_style_context (self->priv->reader_star), "dx-reader-star");
+ 	g_signal_connect (self->priv->reader_star, "clicked",
+ 		G_CALLBACK (mail_paned_view_reader_star_clicked), self);
+-	gtk_box_pack_start (GTK_BOX (meta), self->priv->reader_star, FALSE, FALSE, 0);
++	gtk_box_pack_start (GTK_BOX (row), self->priv->reader_star, FALSE, FALSE, 0);
+ 	gtk_widget_show (self->priv->reader_star);
+ 
+ 	/* The subject comes after the header block, as the title. */
+@@ -1572,6 +1732,9 @@ mail_paned_view_constructed (GObject *object)
+ 	g_signal_connect_object (
+ 		self->priv->display, "notify::part-list",
+ 		G_CALLBACK (mail_paned_view_notify_part_list_cb), self, 0);
++	g_signal_connect_object (
++		self->priv->display, "skipped-remote-content-changed",
++		G_CALLBACK (mail_paned_view_skipped_remote_content_changed_cb), self, 0);
+ 
+ 	settings = e_util_ref_settings ("org.gnome.evolution.mail");
+ 	g_signal_connect_object (

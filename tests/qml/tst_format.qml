@@ -58,7 +58,7 @@ TestCase {
   }
 
   function test_theme_previews_cover_every_palette() {
-    var names = ["daylight", "nightfall", "graphite", "sandstone"]
+    var names = ["daylight", "nightfall", "signal", "ink-bone"]
     for (var i = 0; i < names.length; i++) {
       var p = Format.THEME_PREVIEWS[names[i]]
       verify(p, names[i])

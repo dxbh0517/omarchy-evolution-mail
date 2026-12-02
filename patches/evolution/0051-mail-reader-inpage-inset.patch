@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 12:37:24 -0500
+Subject: [PATCH] mail: reader hides in-page headers, shares the header inset
+
+With the compact header on, the in-page headers part and its collapse
+button are hidden and the message body is inset to the header's own
+padding, so subject, sender and body share one left edge.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A5 (reader header)
+Patch-Name: mail-reader-inpage-inset
+---
+ src/mail/e-mail-paned-view.c | 103 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 103 insertions(+)
+
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index ca420236201621ae80141c90743126410023dd76..40fdc2d9990adcc01f16a6e0acd718734c98c577 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -689,6 +689,105 @@ mail_paned_view_notify_part_list_cb (EMailDisplay *display,
+ 	mail_paned_view_update_reader_header (self);
+ }
+ 
++#define DX_READER_STYLE_SHEET "-dx-reader-style-sheet"
++
++/* With the compact header on, the reader's own GTK header replaces the
++ * in-page one, so the top-level headers part (with its collapse button)
++ * is hidden, and the message is inset to the header's left padding so
++ * subject, sender and body share one left edge. Attached messages keep
++ * their headers; "All Message Headers" and source modes are left alone. */
++static void
++mail_paned_view_display_content_loaded_cb (EWebView *web_view,
++					   const gchar *iframe_id,
++					   EMailPanedView *self)
++{
++	WebKitWebView *wk_web_view = WEBKIT_WEB_VIEW (web_view);
++	GCancellable *cancellable = e_web_view_get_cancellable (web_view);
++
++	if (!self->priv->compact_header ||
++	    e_mail_display_get_mode (self->priv->display) != E_MAIL_FORMATTER_MODE_NORMAL)
++		return;
++
++	if (!iframe_id || !*iframe_id) {
++		GtkStyleContext *context;
++		GtkBorder padding = { 0, };
++		gchar *style;
++
++		context = gtk_widget_get_style_context (self->priv->reader_header);
++		gtk_style_context_get_padding (context, gtk_style_context_get_state (context), &padding);
++
++		e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, "", DX_READER_STYLE_SHEET,
++			"div.headers[id=\".message.headers\"]",
++			"display: none !important",
++			cancellable);
++
++		/* The header's padding is in GTK pixels; CSS pixels match
++		 * them at the default zoom. */
++		style = g_strdup_printf (
++			"padding-top: 0px !important; padding-left: %dpx !important; padding-right: %dpx !important",
++			padding.left, padding.right);
++		e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, "", DX_READER_STYLE_SHEET,
++			"body", style, cancellable);
++		g_free (style);
++
++		/* Plain frames lose their outline; signed and encrypted
++		 * parts keep the coloured security frame. */
++		e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, "", DX_READER_STYLE_SHEET,
++			"iframe.-e-mail-formatter-frame-security-none",
++			"border-color: transparent !important",
++			cancellable);
++	} else {
++		EMailPartList *part_list;
++		EMailPart *part = NULL;
++
++		/* A plain text part pads its own frame; drop the sides so
++		 * its text starts at the shared left edge. */
++		/* Frames are "<part id>.iframe" (see e-mail-formatter-text-*.c). */
++		part_list = e_mail_display_get_part_list (self->priv->display);
++		if (part_list) {
++			part = e_mail_part_list_ref_part (part_list, iframe_id);
++
++			if (!part && g_str_has_suffix (iframe_id, ".iframe")) {
++				gchar *part_id = g_strndup (iframe_id, strlen (iframe_id) - strlen (".iframe"));
++
++				part = e_mail_part_list_ref_part (part_list, part_id);
++				g_free (part_id);
++			}
++		}
++
++		if (part && e_mail_part_get_mime_type (part) &&
++		    g_ascii_strcasecmp (e_mail_part_get_mime_type (part), "text/plain") == 0) {
++			e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, iframe_id, DX_READER_STYLE_SHEET,
++				"body",
++				"padding-left: 0px !important; padding-right: 0px !important",
++				cancellable);
++		} else if (part && e_mail_part_get_mime_type (part) &&
++			   g_ascii_strcasecmp (e_mail_part_get_mime_type (part), "text/html") == 0 &&
++			   !strchr (iframe_id, '"') && !strchr (iframe_id, '\\')) {
++			GtkStyleContext *context;
++			GtkBorder padding = { 0, };
++			gchar *selector, *style;
++
++			/* HTML mail brings its own layout and background: let
++			 * its frame fill the reader from edge to edge. */
++			context = gtk_widget_get_style_context (self->priv->reader_header);
++			gtk_style_context_get_padding (context, gtk_style_context_get_state (context), &padding);
++
++			selector = g_strdup_printf ("iframe[id=\"%s%s\"]", iframe_id,
++				g_str_has_suffix (iframe_id, ".iframe") ? "" : ".iframe");
++			style = g_strdup_printf (
++				"margin-left: -%dpx !important; width: calc(100%% + %dpx) !important; border: none !important",
++				padding.left, padding.left + padding.right);
++			e_web_view_jsc_add_rule_into_style_sheet (wk_web_view, "", DX_READER_STYLE_SHEET,
++				selector, style, cancellable);
++			g_free (selector);
++			g_free (style);
++		}
++
++		g_clear_object (&part);
++	}
++}
++
+ static void
+ mail_paned_view_compact_header_changed_cb (GSettings *settings,
+ 					   const gchar *key,
+@@ -1453,6 +1552,10 @@ mail_paned_view_constructed (GObject *object)
+ 	mail_paned_view_compact_header_changed_cb (settings, "reader-compact-header", self);
+ 	g_object_unref (settings);
+ 
++	g_signal_connect_object (
++		self->priv->display, "content-loaded",
++		G_CALLBACK (mail_paned_view_display_content_loaded_cb), self, 0);
++
+ 	{
+ 		/* The empty-state placeholder floats over the preview, so
+ 		 * the web view stays in place and keeps its focus and

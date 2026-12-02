@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 02:12:55 -0500
+Subject: [PATCH] mail: My Day lists today only, on neutral rows
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+My Day asked the To Do pane for one day, but e_to_do_pane_set_show_n_days()
+clamps to E_TO_DO_PANE_MIN_SHOW_N_DAYS (7), so the column listed a week.
+Add e_to_do_pane_set_today_only(): one day plus the no-due-date group, and
+the pane's own "To Do" heading hidden under the My Day title. Label the
+no-due-date group before the "Tomorrow" case, which it is when only today
+is shown.
+
+The To Do Bar also fills each row with its calendar or task list colour,
+which turns My Day into a column of bright bars. Add
+e_to_do_pane_set_show_source_colors(); My Day turns the fills off, so rows
+sit on the view background and only overdue tasks are highlighted.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: PLAN.md §2 patch 10 (My Day: today only, styling); DESIGN.md A4
+Patch-Name: mail-my-day-neutral-rows
+---
+ src/calendar/gui/e-to-do-pane.c         | 65 +++++++++++++++++++++++--
+ src/calendar/gui/e-to-do-pane.h         |  5 ++
+ src/modules/mail/e-mail-shell-content.c |  5 +-
+ 3 files changed, 71 insertions(+), 4 deletions(-)
+
+diff --git a/src/calendar/gui/e-to-do-pane.c b/src/calendar/gui/e-to-do-pane.c
+index 40b27d81ec8c40827f9d65e3178a1602a5d290da..7ff24a5d807306461636195b00cc9f92cad9b039 100644
+--- a/src/calendar/gui/e-to-do-pane.c
++++ b/src/calendar/gui/e-to-do-pane.c
+@@ -31,6 +31,9 @@ struct _EToDoPanePrivate {
+ 	gboolean show_no_duedate_tasks;
+ 	gboolean use_24hour_format;
+ 	gboolean time_in_smaller_font;
++	gboolean hide_source_colors;
++	gboolean today_only;
++	GtkWidget *heading;
+ 
+ 	EClientCache *client_cache;
+ 	ESourceRegistryWatcher *watcher;
+@@ -946,6 +949,10 @@ etdp_get_comp_colors (EToDoPane *to_do_pane,
+ 	if (!bgcolor)
+ 		bgcolor = g_hash_table_lookup (to_do_pane->priv->client_colors, e_client_get_source (E_CLIENT (client)));
+ 
++	/* Neutral rows; the overdue highlight below still applies. */
++	if (to_do_pane->priv->hide_source_colors)
++		bgcolor = NULL;
++
+ 	if (e_cal_component_get_vtype (comp) == E_CAL_COMPONENT_TODO &&
+ 	    to_do_pane->priv->highlight_overdue &&
+ 	    to_do_pane->priv->overdue_color) {
+@@ -1610,10 +1617,10 @@ etdp_update_day_labels (EToDoPane *to_do_pane)
+ 
+ 			date_mark = etdp_create_date_mark (itt);
+ 
++			/* The last root is the no-due-date group; test it before
++			 * "Tomorrow", which it is when only today is shown. */
+ 			if (ii == 0) {
+ 				markup = g_markup_printf_escaped ("<b>%s</b>", _("Today"));
+-			} else if (ii == 1) {
+-				markup = g_markup_printf_escaped ("<b>%s</b>", _("Tomorrow"));
+ 			} else if (ii == to_do_pane->priv->roots->len - 1) {
+ 				if (!to_do_pane->priv->show_no_duedate_tasks) {
+ 					gtk_tree_store_remove (to_do_pane->priv->tree_store, &iter);
+@@ -1624,6 +1631,8 @@ etdp_update_day_labels (EToDoPane *to_do_pane)
+ 				}
+ 
+ 				markup = g_markup_printf_escaped ("<b>%s</b>", _("Tasks without Due date"));
++			} else if (ii == 1) {
++				markup = g_markup_printf_escaped ("<b>%s</b>", _("Tomorrow"));
+ 			} else {
+ 				gchar *date;
+ 
+@@ -2705,6 +2714,7 @@ e_to_do_pane_constructed (GObject *object)
+ 	pango_attr_list_insert (bold, pango_attr_weight_new (PANGO_WEIGHT_BOLD));
+ 
+ 	widget = gtk_label_new (_("To Do"));
++	to_do_pane->priv->heading = widget;
+ 	g_object_set (G_OBJECT (widget),
+ 		"halign", GTK_ALIGN_CENTER,
+ 		"hexpand", TRUE,
+@@ -3101,6 +3111,53 @@ e_to_do_pane_get_highlight_overdue (EToDoPane *to_do_pane)
+ 	return to_do_pane->priv->highlight_overdue;
+ }
+ 
++/**
++ * e_to_do_pane_set_today_only:
++ * @to_do_pane: an #EToDoPane
++ * @today_only: whether to list today only
++ *
++ * Lists today's appointments and tasks only (plus tasks without a due date
++ * when that is on), below the usual minimum of E_TO_DO_PANE_MIN_SHOW_N_DAYS,
++ * and hides the pane's own "To Do" heading for a container that titles it.
++ **/
++void
++e_to_do_pane_set_today_only (EToDoPane *to_do_pane,
++			     gboolean today_only)
++{
++	g_return_if_fail (E_IS_TO_DO_PANE (to_do_pane));
++
++	to_do_pane->priv->today_only = today_only;
++
++	if (to_do_pane->priv->heading) {
++		gtk_widget_set_no_show_all (to_do_pane->priv->heading, today_only);
++		gtk_widget_set_visible (to_do_pane->priv->heading, !today_only);
++	}
++
++	e_to_do_pane_set_show_n_days (to_do_pane,
++		today_only ? 1 : E_TO_DO_PANE_MIN_SHOW_N_DAYS);
++}
++
++/**
++ * e_to_do_pane_set_show_source_colors:
++ * @to_do_pane: an #EToDoPane
++ * @show: whether rows are filled with their calendar or task list colour
++ *
++ * With @show %FALSE, rows use the view background and only overdue tasks
++ * are highlighted. The default is %TRUE.
++ **/
++void
++e_to_do_pane_set_show_source_colors (EToDoPane *to_do_pane,
++				     gboolean show)
++{
++	g_return_if_fail (E_IS_TO_DO_PANE (to_do_pane));
++
++	if (to_do_pane->priv->hide_source_colors == !show)
++		return;
++
++	to_do_pane->priv->hide_source_colors = !show;
++	etdp_update_colors (to_do_pane, FALSE);
++}
++
+ /**
+  * e_to_do_pane_set_highlight_overdue:
+  * @to_do_pane: an #EToDoPane
+@@ -3334,7 +3391,9 @@ e_to_do_pane_set_show_n_days (EToDoPane *to_do_pane,
+ 
+ 	g_return_if_fail (E_IS_TO_DO_PANE (to_do_pane));
+ 
+-	if (show_n_days < E_TO_DO_PANE_MIN_SHOW_N_DAYS)
++	if (to_do_pane->priv->today_only)
++		show_n_days = 1;
++	else if (show_n_days < E_TO_DO_PANE_MIN_SHOW_N_DAYS)
+ 		show_n_days = E_TO_DO_PANE_MIN_SHOW_N_DAYS;
+ 	else if (show_n_days > E_TO_DO_PANE_MAX_SHOW_N_DAYS)
+ 		show_n_days = E_TO_DO_PANE_MAX_SHOW_N_DAYS;
+diff --git a/src/calendar/gui/e-to-do-pane.h b/src/calendar/gui/e-to-do-pane.h
+index 8a6709881ddfca0d55e23ed102364bde154529b7..3978eff17d4d392627b40d8ae91c22da02f74ca5 100644
+--- a/src/calendar/gui/e-to-do-pane.h
++++ b/src/calendar/gui/e-to-do-pane.h
+@@ -77,6 +77,11 @@ gboolean	e_to_do_pane_get_use_24hour_format
+ void		e_to_do_pane_set_use_24hour_format
+ 						(EToDoPane *to_do_pane,
+ 						 gboolean use_24hour_format);
++void		e_to_do_pane_set_today_only	(EToDoPane *to_do_pane,
++						 gboolean today_only);
++void		e_to_do_pane_set_show_source_colors
++						(EToDoPane *to_do_pane,
++						 gboolean show);
+ guint		e_to_do_pane_get_show_n_days	(EToDoPane *to_do_pane);
+ void		e_to_do_pane_set_show_n_days	(EToDoPane *to_do_pane,
+ 						 guint show_n_days);
+diff --git a/src/modules/mail/e-mail-shell-content.c b/src/modules/mail/e-mail-shell-content.c
+index 4227a6a4b5381cfea2cd268baad3a74ba0e5dd29..df8de9db06f17363686a8c9a62cb9492d7d11fa5 100644
+--- a/src/modules/mail/e-mail-shell-content.c
++++ b/src/modules/mail/e-mail-shell-content.c
+@@ -190,6 +190,9 @@ mail_shell_content_constructed (GObject *object)
+ 
+ 		/* My Day: the To Do Bar as a titled column of today's
+ 		 * appointments and tasks, at the far right of the window. */
++		/* Calm rows, as in the mockups: no full-width list colour. */
++		e_to_do_pane_set_show_source_colors (E_TO_DO_PANE (widget), FALSE);
++
+ 		column = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+ 		gtk_widget_set_name (column, "dx-myday");
+ 		gtk_style_context_add_class (gtk_widget_get_style_context (column), "dx-myday");
+@@ -256,7 +259,7 @@ mail_shell_content_constructed (GObject *object)
+ 	/* My Day shows today only and leaves the user's own
+ 	 * To Do Bar day count untouched. */
+ 	if (self->priv->my_day_column)
+-		e_to_do_pane_set_show_n_days (E_TO_DO_PANE (self->priv->to_do_pane), 1);
++		e_to_do_pane_set_today_only (E_TO_DO_PANE (self->priv->to_do_pane), TRUE);
+ 	else
+ 		g_settings_bind (
+ 			settings, "to-do-bar-show-n-days",

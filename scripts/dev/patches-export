@@ -8,7 +8,8 @@
 # message when present, else from the subject (git format-patch naming).
 # Output is reproducible: zero commit ids, full blob ids, no signature.
 # Each patch must stay under the size budget (default 400 changed lines in
-# upstream files; DXP_MAX_LINES overrides); export fails otherwise.
+# upstream files, i.e. files in the pristine tarball; files our patches add
+# are exempt; DXP_MAX_LINES overrides); export fails otherwise.
 #
 # Usage: scripts/dev/patches-export [--component C] [--dir DIR]
 set -euo pipefail
@@ -57,8 +58,15 @@ for f in "$tmp"/*.patch; do
   name="$(printf '%04d-%s.patch' "$n" "$slug")"
   cp -- "$f" "$out/$name"
   echo "$name" >> "$tmp/series"
-  # Size budget: added + removed lines.
-  lines="$(git apply --numstat "$f" | awk '{s += $1 + $2} END {print s + 0}')"
+  # Size budget: added + removed lines in upstream files, i.e. files present
+  # in the pristine upstream tree. Files our patches create (in this patch or
+  # an earlier one) cannot conflict when upstream moves, so they are exempt.
+  lines=0
+  while IFS=$'\t' read -r added removed path; do
+    [[ "$added" == - ]] && continue   # binary
+    git -C "$dir" cat-file -e "upstream/$version:$path" 2>/dev/null || continue
+    lines=$((lines + added + removed))
+  done < <(git apply --numstat "$f")
   if ((lines > max)); then
     echo "budget: $name changes $lines lines (max $max)" >&2
     over=1

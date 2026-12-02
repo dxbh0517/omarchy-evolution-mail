@@ -95,7 +95,7 @@ default action: `app.open-message(('<folderUri>','<uid>'))`.
 
 | Key | Type | Notes |
 |---|---|---|
-| `theme` | enum `auto` \| `daylight` \| `nightfall` \| `graphite` \| `sandstone` | `auto` follows `omarchy-color-scheme` |
+| `theme` | enum `auto` \| `daylight` \| `nightfall` \| `harbor` \| `ink-bone` \| `signal` | `auto` follows `omarchy-color-scheme` |
 | `accent-source` | enum `omarchy` \| `custom` | |
 | `accent-custom` | `s` (color) | |
 | `omarchy-accent` | `s` (color) | written by the Service from `Commons.Color.accent` |

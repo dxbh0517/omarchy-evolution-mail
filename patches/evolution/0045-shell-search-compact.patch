@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 21:36:08 -0500
+Subject: [PATCH] shell: compact search entry for the top bar
+
+e_shell_searchbar_set_compact() hides Show:, Search: and the scope picker
+(resetting filter and scope to the first item so nothing filters out of
+sight), moves the search option label into the tooltip, and lets Escape on
+an empty entry return focus to the results. Advanced search stays in the
+entry's icon menu.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (search in the top toolbar)
+Patch-Name: shell-search-compact
+---
+ src/shell/e-shell-searchbar.c | 140 ++++++++++++++++++++++++++++++++--
+ src/shell/e-shell-searchbar.h |   3 +
+ 2 files changed, 137 insertions(+), 6 deletions(-)
+
+diff --git a/src/shell/e-shell-searchbar.c b/src/shell/e-shell-searchbar.c
+index f2ea74d6a3f8c9ba6aa8a1248bcaeca30b1f24dc..455ce2404225d61e31f906cb347430e6a01438f3 100644
+--- a/src/shell/e-shell-searchbar.c
++++ b/src/shell/e-shell-searchbar.c
+@@ -40,14 +40,18 @@ struct _EShellSearchbarPrivate {
+ 	GtkWidget *filter_combo_box;
+ 	GtkWidget *search_entry;
+ 	GtkWidget *scope_combo_box;
++	GtkWidget *search_label;
++	GtkWidget *search_box;
+ 
+ 	/* State Key File */
+ 	gchar *state_group;
+ 
+ 	gchar *active_search_text;
++	gchar *search_hint; /* the search option, while compact */
+ 
+ 	gboolean filter_visible;
+ 	gboolean scope_visible;
++	gboolean compact;
+ 	gboolean state_dirty;
+ 	gboolean block_focus_out;
+ 	gint saved_cursor_position;
+@@ -481,6 +485,12 @@ shell_searchbar_entry_key_press_cb (EShellSearchbar *searchbar,
+ 			return TRUE;
+ 		}
+ 
++		/* The compact entry stays; leave it for the results. */
++		if (searchbar->priv->compact) {
++			e_shell_content_focus_search_results (e_shell_view_get_shell_content (shell_view));
++			return TRUE;
++		}
++
+ 		return FALSE;
+ 	}
+ 
+@@ -725,6 +735,7 @@ shell_searchbar_finalize (GObject *object)
+ 
+ 	g_free (self->priv->state_group);
+ 	g_free (self->priv->active_search_text);
++	g_free (self->priv->search_hint);
+ 
+ 	/* Chain up to parent's finalize() method. */
+ 	G_OBJECT_CLASS (e_shell_searchbar_parent_class)->finalize (object);
+@@ -891,6 +902,21 @@ e_shell_searchbar_class_init (EShellSearchbarClass *class)
+ 	g_object_class_install_properties (object_class, N_PROPS, properties);
+ }
+ 
++/* The "Show:" and "in" boxes follow their -visible property, but never
++ * show in the compact entry of the top bar. */
++static gboolean
++shell_searchbar_box_visible_transform (GBinding *binding,
++				       const GValue *from_value,
++				       GValue *to_value,
++				       gpointer user_data)
++{
++	EShellSearchbar *searchbar = user_data;
++
++	g_value_set_boolean (to_value, g_value_get_boolean (from_value) && !searchbar->priv->compact);
++
++	return TRUE;
++}
++
+ static void
+ e_shell_searchbar_init (EShellSearchbar *searchbar)
+ {
+@@ -913,10 +939,12 @@ e_shell_searchbar_init (EShellSearchbar *searchbar)
+ 	widget = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 3);
+ 	gtk_box_pack_start (box, widget, FALSE, FALSE, 0);
+ 
+-	e_binding_bind_property (
++	e_binding_bind_property_full (
+ 		searchbar, "filter-visible",
+ 		widget, "visible",
+-		G_BINDING_SYNC_CREATE);
++		G_BINDING_SYNC_CREATE,
++		shell_searchbar_box_visible_transform,
++		NULL, searchbar, NULL);
+ 
+ 	box = GTK_BOX (widget);
+ 
+@@ -944,6 +972,7 @@ e_shell_searchbar_init (EShellSearchbar *searchbar)
+ 	widget = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 3);
+ 	gtk_widget_set_margin_start (widget, 12);
+ 	gtk_box_pack_start (box, widget, TRUE, TRUE, 0);
++	searchbar->priv->search_box = widget;
+ 	gtk_widget_show (widget);
+ 
+ 	box = GTK_BOX (widget);
+@@ -952,6 +981,7 @@ e_shell_searchbar_init (EShellSearchbar *searchbar)
+ 	 * example: Search: [_______________] in [ Current Folder ] */
+ 	widget = gtk_label_new_with_mnemonic (_("Sear_ch:"));
+ 	gtk_box_pack_start (box, widget, FALSE, FALSE, 0);
++	searchbar->priv->search_label = widget;
+ 	gtk_widget_show (widget);
+ 
+ 	label = GTK_LABEL (widget);
+@@ -1009,10 +1039,12 @@ e_shell_searchbar_init (EShellSearchbar *searchbar)
+ 	widget = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 3);
+ 	gtk_box_pack_start (box, widget, FALSE, FALSE, 0);
+ 
+-	e_binding_bind_property (
++	e_binding_bind_property_full (
+ 		searchbar, "scope-visible",
+ 		widget, "visible",
+-		G_BINDING_SYNC_CREATE);
++		G_BINDING_SYNC_CREATE,
++		shell_searchbar_box_visible_transform,
++		NULL, searchbar, NULL);
+ 
+ 	box = GTK_BOX (widget);
+ 
+@@ -1162,6 +1194,10 @@ e_shell_searchbar_get_search_hint (EShellSearchbar *searchbar)
+ 
+ 	entry = GTK_ENTRY (searchbar->priv->search_entry);
+ 
++	/* The compact entry keeps its own placeholder */
++	if (searchbar->priv->compact)
++		return searchbar->priv->search_hint;
++
+ 	return gtk_entry_get_placeholder_text (entry);
+ }
+ 
+@@ -1175,6 +1211,21 @@ e_shell_searchbar_set_search_hint (EShellSearchbar *searchbar,
+ 
+ 	entry = GTK_ENTRY (searchbar->priv->search_entry);
+ 
++	if (searchbar->priv->compact) {
++		if (g_strcmp0 (searchbar->priv->search_hint, search_hint) == 0)
++			return;
++
++		g_free (searchbar->priv->search_hint);
++		searchbar->priv->search_hint = g_strdup (search_hint);
++
++		/* The search option shows as the tooltip instead */
++		gtk_widget_set_tooltip_text (GTK_WIDGET (entry), search_hint);
++
++		g_object_notify_by_pspec (G_OBJECT (searchbar), properties[PROP_SEARCH_HINT]);
++
++		return;
++	}
++
+ 	if (g_strcmp0 (gtk_entry_get_placeholder_text (entry), search_hint) == 0)
+ 		return;
+ 
+@@ -1387,8 +1438,10 @@ e_shell_searchbar_load_state (EShellSearchbar *searchbar)
+ 
+ 	e_shell_view_set_search_rule (shell_view, NULL);
+ 
++	/* The compact entry shows no filter or scope, so neither may
++	 * narrow the view from a saved state. */
+ 	key = STATE_KEY_SEARCH_FILTER;
+-	string = g_key_file_get_string (key_file, state_group, key, NULL);
++	string = searchbar->priv->compact ? NULL : g_key_file_get_string (key_file, state_group, key, NULL);
+ 	if (string != NULL && *string != '\0')
+ 		action = e_shell_view_get_action (shell_view, string);
+ 	else
+@@ -1437,7 +1490,7 @@ e_shell_searchbar_load_state (EShellSearchbar *searchbar)
+ 	g_free (string);
+ 
+ 	key = STATE_KEY_SEARCH_SCOPE;
+-	string = g_key_file_get_string (key_file, state_group, key, NULL);
++	string = searchbar->priv->compact ? NULL : g_key_file_get_string (key_file, state_group, key, NULL);
+ 	if (string != NULL && *string != '\0')
+ 		action = e_shell_view_get_action (shell_view, string);
+ 	else
+@@ -1579,3 +1632,78 @@ e_shell_searchbar_reset (EShellSearchbar *searchbar)
+ 
+ 	e_shell_view_clear_search (shell_view);
+ }
++
++/**
++ * e_shell_searchbar_set_compact:
++ * @searchbar: an #EShellSearchbar
++ * @compact: whether to show only the search entry
++ * @placeholder: (nullable): the entry's placeholder text while compact
++ *
++ * A compact @searchbar shows only its entry, for the top bar: no "Show:"
++ * filter, no "Search:" label and no "in" scope. The filter and scope go
++ * back to their first item, so nothing narrows the view out of sight; the
++ * search options menu of the entry still offers the advanced search.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_searchbar_set_compact (EShellSearchbar *searchbar,
++			       gboolean compact,
++			       const gchar *placeholder)
++{
++	GtkEntry *entry;
++	gchar *search_hint;
++
++	g_return_if_fail (E_IS_SHELL_SEARCHBAR (searchbar));
++
++	compact = compact != FALSE;
++	entry = GTK_ENTRY (searchbar->priv->search_entry);
++
++	if (compact && (!placeholder || !*placeholder))
++		placeholder = _("Search");
++
++	if (searchbar->priv->compact == compact) {
++		if (compact)
++			gtk_entry_set_placeholder_text (entry, placeholder);
++		return;
++	}
++
++	/* Move the search option between the placeholder and the tooltip */
++	if (compact) {
++		search_hint = g_strdup (gtk_entry_get_placeholder_text (entry));
++		searchbar->priv->compact = TRUE;
++		gtk_entry_set_placeholder_text (entry, placeholder);
++		e_shell_searchbar_set_search_hint (searchbar, search_hint);
++	} else {
++		search_hint = g_steal_pointer (&searchbar->priv->search_hint);
++		searchbar->priv->compact = FALSE;
++		gtk_widget_set_tooltip_text (GTK_WIDGET (entry), NULL);
++		gtk_entry_set_placeholder_text (entry, NULL);
++		e_shell_searchbar_set_search_hint (searchbar, search_hint);
++	}
++
++	g_free (search_hint);
++
++	gtk_widget_set_visible (searchbar->priv->search_label, !compact);
++	gtk_widget_set_margin_start (searchbar->priv->search_box, compact ? 0 : 12);
++
++	if (compact) {
++		e_shell_view_block_execute_search (e_shell_searchbar_get_shell_view (searchbar));
++
++		if (gtk_combo_box_get_active (GTK_COMBO_BOX (searchbar->priv->filter_combo_box)) > 0)
++			gtk_combo_box_set_active (GTK_COMBO_BOX (searchbar->priv->filter_combo_box), 0);
++		if (gtk_combo_box_get_active (GTK_COMBO_BOX (searchbar->priv->scope_combo_box)) > 0)
++			gtk_combo_box_set_active (GTK_COMBO_BOX (searchbar->priv->scope_combo_box), 0);
++
++		e_shell_view_unblock_execute_search (e_shell_searchbar_get_shell_view (searchbar));
++	}
++
++	if (compact)
++		gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)), "dx-searchbar-compact");
++	else
++		gtk_style_context_remove_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)), "dx-searchbar-compact");
++
++	/* Re-run the "Show:" and "in" visibility bindings */
++	g_object_notify_by_pspec (G_OBJECT (searchbar), properties[PROP_FILTER_VISIBLE]);
++	g_object_notify_by_pspec (G_OBJECT (searchbar), properties[PROP_SCOPE_VISIBLE]);
++}
+diff --git a/src/shell/e-shell-searchbar.h b/src/shell/e-shell-searchbar.h
+index 795acd8fdcdef9224e17c59460fc885a02c31f4f..e5ca9ee3c847328ee97f397fec51d7ef20ad0c4d 100644
+--- a/src/shell/e-shell-searchbar.h
++++ b/src/shell/e-shell-searchbar.h
+@@ -106,6 +106,9 @@ void		e_shell_searchbar_set_block_focus_out
+ 						(EShellSearchbar *searchbar,
+ 						 gboolean block_focus_out);
+ void		e_shell_searchbar_reset		(EShellSearchbar *searchbar);
++void		e_shell_searchbar_set_compact	(EShellSearchbar *searchbar,
++						 gboolean compact,
++						 const gchar *placeholder);
+ 
+ G_END_DECLS
+ 

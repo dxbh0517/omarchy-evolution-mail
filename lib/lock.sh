@@ -59,6 +59,17 @@ dx_lockhash() {
   } | sha256sum | cut -d' ' -f1
 }
 
+# SHA-256 over lock.json and one component's patch series: what its source
+# tree depends on. Module edits do not change it, so they never force a
+# re-extract of the Evolution sources.
+dx_src_hash() {
+  {
+    printf 'lock\0'
+    cat "$DX_LOCK_FILE"
+    _dx_hash_tree "patches/$1" "$DX_PATCHES_DIR/$1"
+  } | sha256sum | cut -d' ' -f1
+}
+
 dx_prefix_for() { printf '%s/%s' "$DX_OPT_ROOT" "$1"; }
 
 # Lockhash of the prefix `current` points at, or empty.

@@ -8,8 +8,9 @@
     <value nick="auto" value="0"/>
     <value nick="daylight" value="1"/>
     <value nick="nightfall" value="2"/>
-    <value nick="graphite" value="3"/>
-    <value nick="sandstone" value="4"/>
+    <value nick="harbor" value="3"/>
+    <value nick="ink-bone" value="4"/>
+    <value nick="signal" value="5"/>
   </enum>
   <enum id="org.dxbh.EvolutionMail.AccentSource">
     <value nick="omarchy" value="0"/>

@@ -1,0 +1,532 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:28:02 -0500
+Subject: [PATCH] mail: sidebar FAVORITES, MAILBOXES and OTHER sections
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+FAVORITES lists Inbox (All Inboxes, or the default account's Inbox),
+Starred (a new flagged-mail search folder kept like All Inboxes), Snoozed
+(when the default account has one) and Sent; OTHER lists the account's
+Junk, Trash and Archive. Rows select the real folders in the tree, so all
+folder actions keep working, and the folder trees sit under MAILBOXES
+with local and search folders after the accounts. A "›" button folds the
+side bar. As in the mockups.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (sidebar matches the mockups)
+Patch-Name: mail-sidebar-favorites-sections
+---
+ src/libemail-engine/mail-vfolder.c      |  20 +-
+ src/libemail-engine/mail-vfolder.h      |   2 +
+ src/mail/em-folder-tree-model.c         |  12 +-
+ src/modules/mail/e-mail-shell-sidebar.c | 343 +++++++++++++++++++++++-
+ 4 files changed, 368 insertions(+), 9 deletions(-)
+
+diff --git a/src/libemail-engine/mail-vfolder.c b/src/libemail-engine/mail-vfolder.c
+index 133648b15c909499d3ea604b0fe7574764f32769..fe06b2c619da0c06bf5de79cd631343407614298 100644
+--- a/src/libemail-engine/mail-vfolder.c
++++ b/src/libemail-engine/mail-vfolder.c
+@@ -1247,6 +1247,7 @@ static gboolean
+ vfolder_unified_ensure_rule (const gchar *name)
+ {
+ 	EFilterRule *rule;
++	gboolean starred = g_strcmp0 (name, MAIL_VFOLDER_STARRED) == 0;
+ 
+ 	if (e_rule_context_find_rule (E_RULE_CONTEXT (context), name, NULL))
+ 		return FALSE;
+@@ -1254,9 +1255,25 @@ vfolder_unified_ensure_rule (const gchar *name)
+ 	rule = em_vfolder_rule_new ();
+ 	e_filter_rule_set_name (rule, name);
+ 	e_filter_rule_set_source (rule, E_FILTER_SOURCE_INCOMING);
+-	em_vfolder_rule_set_with (EM_VFOLDER_RULE (rule), EM_VFOLDER_RULE_WITH_SPECIFIC);
++	em_vfolder_rule_set_with (EM_VFOLDER_RULE (rule), starred ?
++		EM_VFOLDER_RULE_WITH_LOCAL_REMOTE_ACTIVE : EM_VFOLDER_RULE_WITH_SPECIFIC);
+ 	em_vfolder_rule_set_autoupdate (EM_VFOLDER_RULE (rule), TRUE);
+ 
++	/* Starred: "Status is Important", an ordinary editable condition. */
++	if (starred) {
++		EFilterPart *part = e_rule_context_create_part (E_RULE_CONTEXT (context), "status");
++		EFilterElement *element = part ? e_filter_part_find_element (part, "flag") : NULL;
++
++		if (!E_IS_FILTER_OPTION (element)) {
++			g_clear_object (&part);
++			g_object_unref (rule);
++			return FALSE;
++		}
++
++		e_filter_option_set_current (E_FILTER_OPTION (element), "Flagged");
++		e_filter_rule_add_part (rule, part);
++	}
++
+ 	/* The context takes ownership and emits "rule-added". */
+ 	e_rule_context_add_rule (E_RULE_CONTEXT (context), rule);
+ 
+@@ -1418,6 +1435,7 @@ vfolder_load_storage (EMailSession *session)
+ 		/* Not "||": both rules must be ensured. */
+ 		added = vfolder_unified_ensure_rule (MAIL_VFOLDER_UNIFIED_INBOXES);
+ 		added = vfolder_unified_ensure_rule (MAIL_VFOLDER_UNIFIED_SENT) || added;
++		added = vfolder_unified_ensure_rule (MAIL_VFOLDER_STARRED) || added;
+ 
+ 		if (added) {
+ 			user = g_build_filename (config_dir, "vfolders.xml", NULL);
+diff --git a/src/libemail-engine/mail-vfolder.h b/src/libemail-engine/mail-vfolder.h
+index abb86b008b81a03e518c2b94ec63f65a3e33c6e4..233d81951103c8dedf12a9d03b58a93935417366 100644
+--- a/src/libemail-engine/mail-vfolder.h
++++ b/src/libemail-engine/mail-vfolder.h
+@@ -19,6 +19,8 @@
+  * they stay untranslated; the UI may show translated labels for them. */
+ #define MAIL_VFOLDER_UNIFIED_INBOXES	"All Inboxes"
+ #define MAIL_VFOLDER_UNIFIED_SENT	"All Sent"
++/* All flagged messages of local and active remote folders. */
++#define MAIL_VFOLDER_STARRED		"Starred"
+ 
+ void		vfolder_load_storage		(EMailSession *session);
+ gboolean	mail_vfolder_is_unified_name	(const gchar *name);
+diff --git a/src/mail/em-folder-tree-model.c b/src/mail/em-folder-tree-model.c
+index 48991407a1f8eb47d31e4260eb0a568bfe3d5514..da8aca2b60a6899b0d781bbd556a01129dad67a7 100644
+--- a/src/mail/em-folder-tree-model.c
++++ b/src/mail/em-folder-tree-model.c
+@@ -439,13 +439,13 @@ folder_tree_model_sort (GtkTreeModel *model,
+ 		else
+ 			rv = 1;
+ 	} else if (a_is_store && b_is_store) {
+-		/* Search folders (with All Inboxes / All Sent) come first. */
+-		gboolean a_is_vfolder = g_strcmp0 (store_uid, E_MAIL_SESSION_VFOLDER_UID) == 0;
+-		gboolean b_is_vfolder = CAMEL_IS_SERVICE (service_b) &&
+-			g_strcmp0 (camel_service_get_uid (service_b), E_MAIL_SESSION_VFOLDER_UID) == 0;
++		/* Accounts, then On This Computer, then Search Folders. */
++		const gchar *uid_b = CAMEL_IS_SERVICE (service_b) ? camel_service_get_uid (service_b) : NULL;
++		gint rank_a = 2 * !g_strcmp0 (store_uid, E_MAIL_SESSION_VFOLDER_UID) + !g_strcmp0 (store_uid, E_MAIL_SESSION_LOCAL_UID);
++		gint rank_b = 2 * !g_strcmp0 (uid_b, E_MAIL_SESSION_VFOLDER_UID) + !g_strcmp0 (uid_b, E_MAIL_SESSION_LOCAL_UID);
+ 
+-		if (a_is_vfolder != b_is_vfolder)
+-			rv = a_is_vfolder ? -1 : 1;
++		if (rank_a != rank_b)
++			rv = rank_a < rank_b ? -1 : 1;
+ 		else
+ 			rv = e_mail_account_store_compare_services (
+ 				folder_tree_model->priv->account_store,
+diff --git a/src/modules/mail/e-mail-shell-sidebar.c b/src/modules/mail/e-mail-shell-sidebar.c
+index 64dfb278f9894bba19c045984350b4dcb8fcc7e5..6426ebf9416490d38dba2dc9bc2ec807dcfc3866 100644
+--- a/src/modules/mail/e-mail-shell-sidebar.c
++++ b/src/modules/mail/e-mail-shell-sidebar.c
+@@ -15,6 +15,27 @@
+ #include "mail/e-mail-sidebar.h"
+ #include "mail/em-folder-utils.h"
+ 
++/* FAVORITES rows, then OTHER rows (from SLOT_JUNK on). */
++typedef enum {
++	SLOT_INBOX, SLOT_STARRED, SLOT_SNOOZED, SLOT_SENT,
++	SLOT_JUNK, SLOT_TRASH, SLOT_ARCHIVE, N_SLOTS
++} SidebarSlot;
++
++static const struct {
++	const gchar *label;
++	const gchar *icon_name;
++	guint32 folder_type;	/* of the default account's folder */
++	gboolean show_count;
++} slot_info[N_SLOTS] = {
++	{ N_("Inbox"), "mail-unread-symbolic", CAMEL_FOLDER_TYPE_INBOX, TRUE },
++	{ N_("Starred"), "starred-symbolic", 0, FALSE },
++	{ N_("Snoozed"), "alarm-symbolic", 0, FALSE },
++	{ N_("Sent"), "mail-send-symbolic", CAMEL_FOLDER_TYPE_SENT, FALSE },
++	{ N_("Junk"), "mail-mark-junk-symbolic", CAMEL_FOLDER_TYPE_JUNK, TRUE },
++	{ N_("Trash"), "user-trash-symbolic", CAMEL_FOLDER_TYPE_TRASH, TRUE },
++	{ N_("Archive"), "package-x-generic-symbolic", 0, FALSE }
++};
++
+ struct _EMailShellSidebarPrivate {
+ 	GtkWidget *folder_tree;
+ 
+@@ -25,6 +46,15 @@ struct _EMailShellSidebarPrivate {
+ 	GtkWidget *quota_bar;
+ 	CamelStore *quota_store;
+ 	GCancellable *quota_cancellable;
++
++	/* FAVORITES and OTHER around the folder tree, when sectioned. */
++	GtkWidget *titles[3];	/* FAVORITES, MAILBOXES, OTHER */
++	GtkWidget *lists[2];	/* FAVORITES, OTHER */
++	GtkWidget *slot_rows[N_SLOTS];
++	GtkWidget *slot_counts[N_SLOTS];
++	CamelStore *slot_stores[N_SLOTS];
++	gchar *slot_names[N_SLOTS];
++	guint sections_timeout_id;
+ };
+ 
+ enum {
+@@ -218,6 +248,274 @@ mail_shell_sidebar_quota_inbox_cb (GObject *source_object,
+ 	g_clear_object (&self);
+ }
+ 
++/* Selects the list row of the tree's selected folder, if any. */
++static void
++mail_shell_sidebar_sync_lists (EMailShellSidebar *self)
++{
++	CamelStore *store = NULL;
++	gchar *folder_name = NULL;
++	gboolean matched = FALSE;
++	gint ii;
++
++	em_folder_tree_get_selected (EM_FOLDER_TREE (self->priv->folder_tree), &store, &folder_name);
++
++	for (ii = 0; ii < N_SLOTS; ii++) {
++		GtkListBoxRow *row = GTK_LIST_BOX_ROW (self->priv->slot_rows[ii]);
++		gboolean match = !matched && store && store == self->priv->slot_stores[ii] &&
++			g_strcmp0 (folder_name, self->priv->slot_names[ii]) == 0;
++
++		if (match)
++			gtk_list_box_select_row (GTK_LIST_BOX (self->priv->lists[ii >= SLOT_JUNK]), row);
++		else if (gtk_list_box_row_is_selected (row))
++			gtk_list_box_unselect_row (GTK_LIST_BOX (self->priv->lists[ii >= SLOT_JUNK]), row);
++		matched = matched || match;
++	}
++
++	/* The list row shows the selection; the theme may hide the tree's. */
++	(matched ? gtk_style_context_add_class : gtk_style_context_remove_class) (
++		gtk_widget_get_style_context (self->priv->folder_tree), "dx-favorite-selected");
++
++	g_clear_object (&store);
++	g_free (folder_name);
++}
++
++static gboolean
++mail_shell_sidebar_collect_uri_cb (const gchar *uri,
++				   gpointer user_data)
++{
++	g_ptr_array_add (user_data, g_strdup (uri));
++	return TRUE;
++}
++
++/* Points @slot at an existing folder, unless it is set already. */
++static void
++mail_shell_sidebar_set_slot (EMailShellSidebar *self,
++			     SidebarSlot slot,
++			     CamelStore *store,
++			     const gchar *folder_name)
++{
++	EMailSession *session = em_folder_tree_get_session (EM_FOLDER_TREE (self->priv->folder_tree));
++
++	if (!self->priv->slot_names[slot] && store && folder_name && *folder_name &&
++	    (mail_folder_cache_has_folder_info (e_mail_session_get_folder_cache (session), store, folder_name) ||
++	     em_folder_tree_model_get_row_reference (em_folder_tree_model_get_default (), store, folder_name))) {
++		self->priv->slot_stores[slot] = g_object_ref (store);
++		self->priv->slot_names[slot] = g_strdup (folder_name);
++	}
++}
++
++/* The unified search folders when present, else the default account's. */
++static void
++mail_shell_sidebar_resolve_slots (EMailShellSidebar *self)
++{
++	EMailSession *session = em_folder_tree_get_session (EM_FOLDER_TREE (self->priv->folder_tree));
++	MailFolderCache *cache = e_mail_session_get_folder_cache (session);
++	CamelStore *vstore = e_mail_session_get_vfolder_store (session);
++	CamelStore *store, *astore = NULL;
++	CamelService *service = NULL;
++	GSettings *settings;
++	GPtrArray *uris;
++	ESource *source;
++	gchar *prefix, *archive = NULL, *name = NULL;
++	guint ii, jj;
++
++	for (ii = 0; ii < N_SLOTS; ii++) {
++		g_clear_object (&self->priv->slot_stores[ii]);
++		g_clear_pointer (&self->priv->slot_names[ii], g_free);
++	}
++
++	settings = e_util_ref_settings ("org.gnome.evolution.mail");
++	if (g_settings_get_boolean (settings, "unified-mailboxes")) {
++		mail_shell_sidebar_set_slot (self, SLOT_INBOX, vstore, MAIL_VFOLDER_UNIFIED_INBOXES);
++		mail_shell_sidebar_set_slot (self, SLOT_SENT, vstore, MAIL_VFOLDER_UNIFIED_SENT);
++	}
++	g_object_unref (settings);
++	mail_shell_sidebar_set_slot (self, SLOT_STARRED, vstore, MAIL_VFOLDER_STARRED);
++
++	source = e_source_registry_ref_default_mail_account (e_mail_session_get_registry (session));
++	if (source)
++		service = camel_session_ref_service (CAMEL_SESSION (session), e_source_get_uid (source));
++	store = CAMEL_IS_STORE (service) ? CAMEL_STORE (service) : e_mail_session_get_local_store (session);
++
++	prefix = e_mail_folder_uri_build (store, "");
++	uris = g_ptr_array_new_with_free_func (g_free);
++	mail_folder_cache_foreach_remote_folder_uri (cache, mail_shell_sidebar_collect_uri_cb, uris);
++	mail_folder_cache_foreach_local_folder_uri (cache, mail_shell_sidebar_collect_uri_cb, uris);
++
++	for (ii = 0; ii < uris->len; ii++) {
++		CamelFolderInfoFlags flags = 0;
++		CamelStore *ustore = NULL;
++
++		if (g_str_has_prefix (uris->pdata[ii], prefix) &&
++		    e_mail_folder_uri_parse (CAMEL_SESSION (session), uris->pdata[ii], &ustore, &name, NULL) &&
++		    mail_folder_cache_get_folder_info_flags (cache, ustore, name, &flags)) {
++			for (jj = 0; jj < N_SLOTS; jj++) {
++				if (slot_info[jj].folder_type && (flags & CAMEL_FOLDER_TYPE_MASK) == slot_info[jj].folder_type)
++					mail_shell_sidebar_set_slot (self, jj, ustore, name);
++			}
++		}
++
++		g_clear_object (&ustore);
++		g_clear_pointer (&name, g_free);
++	}
++
++	g_ptr_array_unref (uris);
++	g_free (prefix);
++
++	/* Virtual Junk and Trash, when the account has no real ones. */
++	mail_shell_sidebar_set_slot (self, SLOT_JUNK, store, CAMEL_VJUNK_NAME);
++	mail_shell_sidebar_set_slot (self, SLOT_TRASH, store, CAMEL_VTRASH_NAME);
++
++	/* Snoozing moves messages to a top-level "Snoozed" folder. */
++	mail_shell_sidebar_set_slot (self, SLOT_SNOOZED, store, "Snoozed");
++
++	if (source && e_source_has_extension (source, E_SOURCE_EXTENSION_MAIL_ACCOUNT))
++		archive = e_source_mail_account_dup_archive_folder (
++			e_source_get_extension (source, E_SOURCE_EXTENSION_MAIL_ACCOUNT));
++	if (archive && *archive && e_mail_folder_uri_parse (CAMEL_SESSION (session), archive, &astore, &name, NULL))
++		mail_shell_sidebar_set_slot (self, SLOT_ARCHIVE, astore, name);
++
++	g_clear_object (&astore);
++	g_clear_object (&service);
++	g_clear_object (&source);
++	g_free (archive);
++	g_free (name);
++}
++
++static gboolean
++mail_shell_sidebar_sections_timeout_cb (gpointer user_data)
++{
++	EMailShellSidebar *self = user_data;
++	EMFolderTreeModel *model = em_folder_tree_model_get_default ();
++	gboolean sectioned, any[2] = { FALSE, FALSE };
++	gint ii;
++
++	self->priv->sections_timeout_id = 0;
++
++	if (!self->priv->folder_tree)
++		return G_SOURCE_REMOVE;
++
++	mail_shell_sidebar_resolve_slots (self);
++	sectioned = em_folder_tree_get_sectioned (EM_FOLDER_TREE (self->priv->folder_tree));
++
++	for (ii = 0; ii < N_SLOTS; ii++) {
++		gboolean visible = sectioned && self->priv->slot_names[ii];
++		GtkTreeRowReference *reference = visible && slot_info[ii].show_count ? em_folder_tree_model_get_row_reference (
++			model, self->priv->slot_stores[ii], self->priv->slot_names[ii]) : NULL;
++		GtkTreePath *path = reference ? gtk_tree_row_reference_get_path (reference) : NULL;
++		GtkTreeIter iter;
++		guint unread = 0;
++		gchar text[16];
++
++		if (path && gtk_tree_model_get_iter (GTK_TREE_MODEL (model), &iter, path))
++			gtk_tree_model_get (GTK_TREE_MODEL (model), &iter, COL_UINT_UNREAD, &unread, -1);
++		gtk_tree_path_free (path);
++
++		g_snprintf (text, sizeof (text), "%u", unread);
++		gtk_label_set_text (GTK_LABEL (self->priv->slot_counts[ii]), text);
++		gtk_widget_set_visible (self->priv->slot_counts[ii], unread > 0);
++		gtk_widget_set_visible (self->priv->slot_rows[ii], visible);
++		any[ii >= SLOT_JUNK] |= visible;
++	}
++
++	for (ii = 0; ii < 3; ii++)
++		gtk_widget_set_visible (self->priv->titles[ii], ii == 1 ? any[0] || any[1] : any[ii / 2]);
++	gtk_widget_set_visible (self->priv->lists[0], any[0]);
++	gtk_widget_set_visible (self->priv->lists[1], any[1]);
++
++	mail_shell_sidebar_sync_lists (self);
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++mail_shell_sidebar_schedule_sections (EMailShellSidebar *self)
++{
++	/* Coalesces the bursts of folder signals while stores load. */
++	if (self->priv->folder_tree && !self->priv->sections_timeout_id)
++		self->priv->sections_timeout_id = e_named_timeout_add (
++			250, mail_shell_sidebar_sections_timeout_cb, self);
++}
++
++static void
++mail_shell_sidebar_slot_activated_cb (EMailShellSidebar *self,
++				      GtkListBoxRow *row)
++{
++	gint ii;
++
++	for (ii = 0; ii < N_SLOTS; ii++) {
++		if (self->priv->slot_rows[ii] == GTK_WIDGET (row) && self->priv->slot_names[ii]) {
++			gchar *uri = e_mail_folder_uri_build (self->priv->slot_stores[ii], self->priv->slot_names[ii]);
++
++			em_folder_tree_set_selected (EM_FOLDER_TREE (self->priv->folder_tree), uri, FALSE);
++			g_free (uri);
++		}
++	}
++}
++
++/* Packs a section title and, unless @first is N_SLOTS, a list of slots. */
++static void
++mail_shell_sidebar_add_section (EMailShellSidebar *self,
++				GtkBox *box,
++				gint index,
++				const gchar *title,
++				gint first,
++				gint last)
++{
++	GtkWidget *widget = gtk_label_new (title);
++	gint ii;
++
++	gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-sidebar-section");
++	gtk_widget_set_no_show_all (widget, TRUE);
++	gtk_box_pack_start (box, widget, FALSE, FALSE, 0);
++	self->priv->titles[index] = widget;
++
++	for (ii = first; ii <= last && ii < N_SLOTS; ii++) {
++		GtkWidget *list = self->priv->lists[first >= SLOT_JUNK];
++		GtkWidget *row, *hbox;
++
++		if (!list) {
++			list = gtk_list_box_new ();
++			gtk_style_context_add_class (gtk_widget_get_style_context (list), "dx-sidebar-list");
++			gtk_widget_set_no_show_all (list, TRUE);
++			gtk_box_pack_start (box, list, FALSE, FALSE, 0);
++			self->priv->lists[first >= SLOT_JUNK] = list;
++
++			g_signal_connect_swapped (list, "row-activated",
++				G_CALLBACK (mail_shell_sidebar_slot_activated_cb), self);
++		}
++
++		row = gtk_list_box_row_new ();
++		gtk_widget_set_no_show_all (row, TRUE);
++		gtk_container_add (GTK_CONTAINER (list), row);
++		self->priv->slot_rows[ii] = row;
++
++		hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
++		gtk_container_add (GTK_CONTAINER (row), hbox);
++
++		widget = gtk_image_new_from_icon_name (slot_info[ii].icon_name, GTK_ICON_SIZE_MENU);
++		gtk_box_pack_start (GTK_BOX (hbox), widget, FALSE, FALSE, 0);
++
++		widget = gtk_label_new (_(slot_info[ii].label));
++		gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++		gtk_box_pack_start (GTK_BOX (hbox), widget, TRUE, TRUE, 0);
++		gtk_widget_show_all (hbox);
++
++		widget = gtk_label_new (NULL);
++		gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-sidebar-count");
++		gtk_widget_set_no_show_all (widget, TRUE);
++		gtk_box_pack_end (GTK_BOX (hbox), widget, FALSE, FALSE, 0);
++		self->priv->slot_counts[ii] = widget;
++	}
++}
++
++static void
++mail_shell_sidebar_collapse_cb (EShellSidebar *shell_sidebar)
++{
++	e_shell_view_set_sidebar_visible (e_shell_sidebar_get_shell_view (shell_sidebar), FALSE);
++}
++
+ static void
+ mail_shell_sidebar_folder_selected_cb (EMFolderTree *folder_tree,
+ 				       CamelStore *store,
+@@ -227,6 +525,8 @@ mail_shell_sidebar_folder_selected_cb (EMFolderTree *folder_tree,
+ {
+ 	EMailShellSidebar *self = user_data;
+ 
++	mail_shell_sidebar_sync_lists (self);
++
+ 	/* Search folders have no quota; keep the last account's. */
+ 	if (!CAMEL_IS_STORE (store) || CAMEL_IS_VEE_STORE (store) ||
+ 	    store == self->priv->quota_store)
+@@ -310,6 +610,7 @@ static void
+ mail_shell_sidebar_dispose (GObject *object)
+ {
+ 	EMailShellSidebar *self = E_MAIL_SHELL_SIDEBAR (object);
++	gint ii;
+ 
+ 	if (self->priv->folder_tree != NULL) {
+ 		GtkTreeModel *model;
+@@ -328,6 +629,11 @@ mail_shell_sidebar_dispose (GObject *object)
+ 		g_cancellable_cancel (self->priv->quota_cancellable);
+ 	g_clear_object (&self->priv->quota_cancellable);
+ 	g_clear_object (&self->priv->quota_store);
++	g_clear_handle_id (&self->priv->sections_timeout_id, g_source_remove);
++	for (ii = 0; ii < N_SLOTS; ii++) {
++		g_clear_object (&self->priv->slot_stores[ii]);
++		g_clear_pointer (&self->priv->slot_names[ii], g_free);
++	}
+ 
+ 	/* Chain up to parent's dispose() method. */
+ 	G_OBJECT_CLASS (e_mail_shell_sidebar_parent_class)->dispose (object);
+@@ -348,6 +654,9 @@ mail_shell_sidebar_constructed (GObject *object)
+ 	GtkWidget *container;
+ 	GtkWidget *vbox;
+ 	GtkWidget *header;
++	const gchar *cache_signals[] = { "folder-available", "folder-unavailable",
++		"folder-deleted", "folder-renamed", "folder-unread-updated" };
++	guint ii;
+ 	GtkWidget *widget;
+ 	GSettings *settings;
+ 
+@@ -383,13 +692,24 @@ mail_shell_sidebar_constructed (GObject *object)
+ 	gtk_box_pack_start (GTK_BOX (vbox), widget, TRUE, TRUE, 0);
+ 	gtk_widget_show (widget);
+ 
+-	container = widget;
++	/* FAVORITES, MAILBOXES (the folder tree) and OTHER scroll together. */
++	container = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++	gtk_container_add (GTK_CONTAINER (widget), container);
++	gtk_container_set_focus_vadjustment (GTK_CONTAINER (container),
++		gtk_scrolled_window_get_vadjustment (GTK_SCROLLED_WINDOW (widget)));
++	gtk_viewport_set_shadow_type (GTK_VIEWPORT (gtk_bin_get_child (GTK_BIN (widget))), GTK_SHADOW_NONE);
++	gtk_widget_show (container);
++
++	mail_shell_sidebar_add_section (mail_shell_sidebar, GTK_BOX (container), 0, _("FAVORITES"), SLOT_INBOX, SLOT_SENT);
++	mail_shell_sidebar_add_section (mail_shell_sidebar, GTK_BOX (container), 1, _("MAILBOXES"), N_SLOTS, N_SLOTS);
+ 
+ 	widget = e_mail_sidebar_new (session, alert_sink);
+-	gtk_container_add (GTK_CONTAINER (container), widget);
++	gtk_box_pack_start (GTK_BOX (container), widget, FALSE, FALSE, 0);
+ 	mail_shell_sidebar->priv->folder_tree = g_object_ref (widget);
+ 	gtk_widget_show (widget);
+ 
++	mail_shell_sidebar_add_section (mail_shell_sidebar, GTK_BOX (container), 2, _("OTHER"), SLOT_JUNK, SLOT_ARCHIVE);
++
+ 	e_binding_bind_property (
+ 		shell_view, "state-key-file",
+ 		widget, "key-file",
+@@ -430,6 +750,14 @@ mail_shell_sidebar_constructed (GObject *object)
+ 	g_signal_connect (tree_view, "folder-selected",
+ 		G_CALLBACK (mail_shell_sidebar_folder_selected_cb), shell_sidebar);
+ 
++	for (ii = 0; ii < G_N_ELEMENTS (cache_signals); ii++)
++		g_signal_connect_object (e_mail_session_get_folder_cache (session), cache_signals[ii],
++			G_CALLBACK (mail_shell_sidebar_schedule_sections), shell_sidebar, G_CONNECT_SWAPPED);
++	g_signal_connect_object (tree_view, "notify::sectioned",
++		G_CALLBACK (mail_shell_sidebar_schedule_sections), shell_sidebar, G_CONNECT_SWAPPED);
++
++	mail_shell_sidebar_schedule_sections (mail_shell_sidebar);
++
+ 	/* Footer: account name, "X of Y used" and a thin bar; shown
+ 	 * only once the account's server reports a quota. */
+ 	widget = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+@@ -483,6 +811,17 @@ mail_shell_sidebar_constructed (GObject *object)
+ 		}
+ 		g_list_free (children);
+ 
++		/* "›" hides the side bar, leaving the icon rail; right of "+". */
++		widget = gtk_button_new_from_icon_name ("pan-end-symbolic", GTK_ICON_SIZE_MENU);
++		gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-sidebar-collapse");
++		gtk_widget_set_tooltip_text (widget, _("Hide Side Bar"));
++		gtk_button_set_relief (GTK_BUTTON (widget), GTK_RELIEF_NONE);
++		gtk_widget_set_no_show_all (widget, TRUE);
++		gtk_box_pack_end (GTK_BOX (header), widget, FALSE, FALSE, 0);
++		e_binding_bind_property (tree_view, "sectioned", widget, "visible", G_BINDING_SYNC_CREATE);
++		g_signal_connect_object (widget, "clicked",
++			G_CALLBACK (mail_shell_sidebar_collapse_cb), shell_sidebar, G_CONNECT_SWAPPED);
++
+ 		widget = gtk_button_new_from_icon_name ("list-add-symbolic", GTK_ICON_SIZE_MENU);
+ 		gtk_widget_set_name (widget, "dx-sidebar-new");
+ 		gtk_widget_set_tooltip_text (widget, _("New Message"));

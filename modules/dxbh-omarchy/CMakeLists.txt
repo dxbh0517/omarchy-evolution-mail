@@ -71,8 +71,9 @@ install(FILES
 	"${DX_DATA_SRC}/themes/base.css"
 	"${DX_DATA_SRC}/themes/daylight.css"
 	"${DX_DATA_SRC}/themes/nightfall.css"
-	"${DX_DATA_SRC}/themes/graphite.css"
-	"${DX_DATA_SRC}/themes/sandstone.css"
+	"${DX_DATA_SRC}/themes/harbor.css"
+	"${DX_DATA_SRC}/themes/ink-bone.css"
+	"${DX_DATA_SRC}/themes/signal.css"
 	DESTINATION "${DX_THEMES_INSTALL_DIR}")
 install(FILES
 	"${DX_DATA_SRC}/schemas/org.dxbh.EvolutionMail.gschema.xml"
@@ -130,4 +131,17 @@ if(DX_BUILD_TESTS)
 			SKIP_RETURN_CODE 77
 			ENVIRONMENT "GSETTINGS_SCHEMA_DIR=${DX_TEST_SCHEMA_DIR};GSETTINGS_BACKEND=memory;DXBH_EVOLUTION_MAIL_THEMES_DIR=${DX_DATA_SRC}/themes;DX_TEST_FIXTURES=${DX_REPO_ROOT}/tests/fixtures;DXBH_EVOLUTION_MAIL_NO_SOUND=1;NO_AT_BRIDGE=1;GIO_USE_VFS=local")
 	endforeach()
+
+	# Cells added to e-util by our Evolution patches (0014, 0015).
+	if(DX_EVO_FOUND)
+		add_executable(test-evo-cells tests/test-evo-cells.c)
+		target_compile_options(test-evo-cells PRIVATE ${DX_WARN})
+		target_link_libraries(test-evo-cells PRIVATE PkgConfig::DX_EVO)
+		add_test(NAME evo-cells COMMAND test-evo-cells)
+		# Evolution's libraries carry a RUNPATH to lib/evolution only; the
+		# launcher adds the prefix lib/ for their EDS dependencies, so do the same.
+		pkg_get_variable(DX_EVO_LIBDIR evolution-shell-3.0 libdir)
+		set_tests_properties(evo-cells PROPERTIES TIMEOUT 60
+			ENVIRONMENT "NO_AT_BRIDGE=1;LD_LIBRARY_PATH=${DX_EVO_LIBDIR}")
+	endif()
 endif()

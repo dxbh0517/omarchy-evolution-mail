@@ -15,7 +15,7 @@ Flow {
   property bool systemDark: true
   signal picked(string theme)
 
-  readonly property var names: ["auto", "daylight", "nightfall", "graphite", "sandstone"]
+  readonly property var names: ["auto", "daylight", "nightfall", "harbor", "ink-bone", "signal"]
 
   spacing: Style.spacing.lg
 

@@ -1,0 +1,637 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:16:26 -0500
+Subject: [PATCH] shell: search on demand from the rail, Settings pinned to the
+ rail
+
+The search row is hidden until the rail's Search button (or Ctrl+F) opens
+it, with focus in the entry; Escape clears, then hides it. Hiding it
+resets any filter, so no search stays applied out of sight, and a search
+that narrows the list reopens the row. The icon rail gains Search after
+Mail and a Settings button pinned at the bottom
+(e_shell_switcher_add_rail_action). As in the mockups.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (window chrome matches the mockups)
+Patch-Name: shell-search-on-demand-rail
+---
+ src/shell/e-shell-content.c   |   8 +-
+ src/shell/e-shell-searchbar.c | 103 +++++++++++++++++++++
+ src/shell/e-shell-searchbar.h |   1 +
+ src/shell/e-shell-switcher.c  | 167 +++++++++++++++++++++++++++++++---
+ src/shell/e-shell-switcher.h  |   7 ++
+ src/shell/e-shell-view.c      |  72 ++++++++++++++-
+ 6 files changed, 342 insertions(+), 16 deletions(-)
+
+diff --git a/src/shell/e-shell-content.c b/src/shell/e-shell-content.c
+index da38d97c2139d67d337b977db2d5cdf3c8a98b20..f129872c6e9ad5faf1c8486e1b5fb9adbdf0a2f5 100644
+--- a/src/shell/e-shell-content.c
++++ b/src/shell/e-shell-content.c
+@@ -203,7 +203,7 @@ shell_content_get_preferred_width (GtkWidget *widget,
+ 		*natural = MAX (*natural, child_natural);
+ 	}
+ 
+-	if (self->priv->searchbar != NULL) {
++	if (self->priv->searchbar != NULL && gtk_widget_get_visible (self->priv->searchbar)) {
+ 		gint child_minimum;
+ 		gint child_natural;
+ 
+@@ -235,7 +235,7 @@ shell_content_get_preferred_height (GtkWidget *widget,
+ 		*natural += child_natural;
+ 	}
+ 
+-	if (self->priv->searchbar != NULL) {
++	if (self->priv->searchbar != NULL && gtk_widget_get_visible (self->priv->searchbar)) {
+ 		gint child_minimum;
+ 		gint child_natural;
+ 
+@@ -288,7 +288,7 @@ shell_content_size_allocate (GtkWidget *widget,
+ 	child = self->priv->searchbar;
+ 	child_allocation.y += child_requisition.height;
+ 
+-	if (child != NULL)
++	if (child != NULL && gtk_widget_get_visible (child))
+ 		gtk_widget_get_preferred_size (child, &child_requisition, NULL);
+ 	else
+ 		child_requisition.height = 0;
+@@ -296,7 +296,7 @@ shell_content_size_allocate (GtkWidget *widget,
+ 	remaining_height -= child_requisition.height;
+ 	child_allocation.height = child_requisition.height;
+ 
+-	if (child != NULL)
++	if (child != NULL && gtk_widget_get_visible (child))
+ 		gtk_widget_size_allocate (child, &child_allocation);
+ 
+ 	/* The GtkBin child gets whatever vertical space is left. */
+diff --git a/src/shell/e-shell-searchbar.c b/src/shell/e-shell-searchbar.c
+index 779fe07683f82abbe976cde27e167d0536a7dddc..f2ea74d6a3f8c9ba6aa8a1248bcaeca30b1f24dc 100644
+--- a/src/shell/e-shell-searchbar.c
++++ b/src/shell/e-shell-searchbar.c
+@@ -184,6 +184,43 @@ shell_searchbar_save_search_scope (EShellSearchbar *searchbar)
+ 	shell_searchbar_save_current_action (searchbar, STATE_KEY_SEARCH_SCOPE, action);
+ }
+ 
++/* Whether anything narrows the view: text, a rule, a filter or a scope. */
++static gboolean
++shell_searchbar_has_search (EShellSearchbar *searchbar)
++{
++	EShellView *shell_view;
++	const gchar *search_text;
++
++	shell_view = e_shell_searchbar_get_shell_view (searchbar);
++	search_text = e_shell_searchbar_get_search_text (searchbar);
++
++	return (search_text && *search_text) ||
++		(searchbar->priv->active_search_text && *searchbar->priv->active_search_text) ||
++		e_shell_view_get_search_rule (shell_view) != NULL ||
++		(searchbar->priv->filter_visible &&
++		 gtk_combo_box_get_active (GTK_COMBO_BOX (searchbar->priv->filter_combo_box)) > 0) ||
++		(searchbar->priv->scope_visible &&
++		 gtk_combo_box_get_active (GTK_COMBO_BOX (searchbar->priv->scope_combo_box)) > 0);
++}
++
++/* Show an active search rather than filter behind a hidden bar;
++ * no focus grab, the search did not come from the user typing. */
++static void
++shell_searchbar_reveal_if_searching (EShellSearchbar *searchbar)
++{
++	EUIAction *action;
++
++	if (gtk_widget_get_visible (GTK_WIDGET (searchbar)) ||
++	    !shell_searchbar_has_search (searchbar))
++		return;
++
++	action = e_shell_view_get_action (e_shell_searchbar_get_shell_view (searchbar), "show-searchbar");
++	if (action) {
++		gtk_widget_show (GTK_WIDGET (searchbar));
++		e_ui_action_set_active (action, TRUE);
++	}
++}
++
+ static void
+ shell_searchbar_update_search_widgets (EShellSearchbar *searchbar)
+ {
+@@ -294,6 +331,8 @@ shell_searchbar_execute_search_cb (EShellView *shell_view,
+ 
+ 	e_shell_searchbar_save_state (searchbar);
+ 
++	shell_searchbar_reveal_if_searching (searchbar);
++
+ 	if (!e_shell_view_is_active (shell_view))
+ 		return;
+ 
+@@ -423,6 +462,28 @@ shell_searchbar_entry_key_press_cb (EShellSearchbar *searchbar,
+ 	guint mask;
+ 
+ 	mask = gtk_accelerator_get_default_mod_mask ();
++
++	/* Escape clears the search text, then hides the search bar. */
++	if (key_event->keyval == GDK_KEY_Escape && (key_event->state & mask) == 0) {
++		const gchar *search_text;
++
++		shell_view = e_shell_searchbar_get_shell_view (searchbar);
++		search_text = e_shell_searchbar_get_search_text (searchbar);
++
++		if (search_text && *search_text) {
++			e_shell_view_clear_search (shell_view);
++			return TRUE;
++		}
++
++		action = e_shell_view_get_action (shell_view, "show-searchbar");
++		if (action && e_ui_action_get_active (action)) {
++			e_ui_action_set_active (action, FALSE);
++			return TRUE;
++		}
++
++		return FALSE;
++	}
++
+ 	if ((key_event->state & mask) != GDK_MOD1_MASK)
+ 		return FALSE;
+ 
+@@ -842,6 +903,8 @@ e_shell_searchbar_init (EShellSearchbar *searchbar)
+ 	gtk_box_set_spacing (GTK_BOX (searchbar), 6);
+ 	gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)),
+ 				     "header-box");
++	gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)),
++				     "dx-searchbar");
+ 
+ 	/* Filter Combo Widgets */
+ 
+@@ -1390,6 +1453,8 @@ e_shell_searchbar_load_state (EShellSearchbar *searchbar)
+ 
+ 	e_shell_view_unblock_execute_search (shell_view);
+ 
++	shell_searchbar_reveal_if_searching (searchbar);
++
+ 	/* Execute the search when we have time. */
+ 
+ 	searchbar->priv->state_dirty = FALSE;
+@@ -1476,3 +1541,41 @@ e_shell_searchbar_set_block_focus_out (EShellSearchbar *searchbar,
+ 		}
+ 	}
+ }
++
++/**
++ * e_shell_searchbar_reset:
++ * @searchbar: an #EShellSearchbar
++ *
++ * Clears the search text, puts the filter and scope combo boxes back on
++ * their first item and runs the cleared search, so that nothing keeps
++ * narrowing the view once @searchbar is hidden.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_searchbar_reset (EShellSearchbar *searchbar)
++{
++	EShellView *shell_view;
++	GtkComboBox *combo_box;
++
++	g_return_if_fail (E_IS_SHELL_SEARCHBAR (searchbar));
++
++	if (!shell_searchbar_has_search (searchbar))
++		return;
++
++	shell_view = e_shell_searchbar_get_shell_view (searchbar);
++
++	e_shell_view_block_execute_search (shell_view);
++
++	combo_box = GTK_COMBO_BOX (searchbar->priv->filter_combo_box);
++	if (gtk_combo_box_get_active (combo_box) > 0)
++		gtk_combo_box_set_active (combo_box, 0);
++
++	combo_box = GTK_COMBO_BOX (searchbar->priv->scope_combo_box);
++	if (gtk_combo_box_get_active (combo_box) > 0)
++		gtk_combo_box_set_active (combo_box, 0);
++
++	e_shell_view_unblock_execute_search (shell_view);
++
++	e_shell_view_clear_search (shell_view);
++}
+diff --git a/src/shell/e-shell-searchbar.h b/src/shell/e-shell-searchbar.h
+index 7c4b3a878efcd7fc2a17bdaa08ac096ef1ef2039..795acd8fdcdef9224e17c59460fc885a02c31f4f 100644
+--- a/src/shell/e-shell-searchbar.h
++++ b/src/shell/e-shell-searchbar.h
+@@ -105,6 +105,7 @@ gboolean	e_shell_searchbar_get_block_focus_out
+ void		e_shell_searchbar_set_block_focus_out
+ 						(EShellSearchbar *searchbar,
+ 						 gboolean block_focus_out);
++void		e_shell_searchbar_reset		(EShellSearchbar *searchbar);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/shell/e-shell-switcher.c b/src/shell/e-shell-switcher.c
+index 1515b9fc4f488cb77d75cc89ebfc0bc24d487630..5bdb406a5a9a65d45c4dc369fd196561aedc9c08 100644
+--- a/src/shell/e-shell-switcher.c
++++ b/src/shell/e-shell-switcher.c
+@@ -21,6 +21,10 @@
+ #define H_PADDING 6
+ #define V_PADDING 6
+ 
++/* Buttons added by e_shell_switcher_add_rail_action() */
++#define RAIL_ITEM_KEY "e-shell-switcher-rail-item"
++#define RAIL_PINNED_KEY "e-shell-switcher-rail-pinned"
++
+ struct _EShellSwitcherPrivate {
+ 	GList *proxies;
+ 	gboolean style_set;
+@@ -56,11 +60,33 @@ G_DEFINE_TYPE_WITH_CODE (EShellSwitcher, e_shell_switcher, GTK_TYPE_BIN,
+ 	G_IMPLEMENT_INTERFACE (E_TYPE_EXTENSIBLE, NULL)
+ 	G_IMPLEMENT_INTERFACE (GTK_TYPE_TOOL_SHELL, shell_switcher_tool_shell_iface_init))
+ 
++static gboolean
++shell_switcher_is_rail_item (gpointer widget)
++{
++	return g_object_get_data (G_OBJECT (widget), RAIL_ITEM_KEY) != NULL;
++}
++
++static void
++shell_switcher_update_visibility (EShellSwitcher *switcher)
++{
++	GList *link;
++
++	for (link = switcher->priv->proxies; link; link = g_list_next (link)) {
++		gboolean visible = switcher->priv->toolbar_visible;
++
++		if (shell_switcher_is_rail_item (link->data))
++			visible = visible && switcher->priv->rail;
++
++		gtk_widget_set_visible (link->data, visible);
++	}
++}
++
+ static gint
+ shell_switcher_layout_actions (EShellSwitcher *switcher)
+ {
+ 	GtkAllocation allocation;
+-	gint num_btns = g_list_length (switcher->priv->proxies), btns_per_row;
++	GList *items = NULL;
++	gint num_btns, btns_per_row;
+ 	GList **rows, *p;
+ 	gboolean icons_only;
+ 	gint row_number;
+@@ -74,13 +100,21 @@ shell_switcher_layout_actions (EShellSwitcher *switcher)
+ 
+ 	y = allocation.y + allocation.height;
+ 
++	/* Rail-only buttons are hidden in the grid. */
++	for (p = switcher->priv->proxies; p != NULL; p = p->next) {
++		if (!shell_switcher_is_rail_item (p->data))
++			items = g_list_prepend (items, p->data);
++	}
++	items = g_list_reverse (items);
++	num_btns = g_list_length (items);
++
+ 	if (num_btns == 0)
+ 		return allocation.height;
+ 
+ 	icons_only = (switcher->priv->style == GTK_TOOLBAR_ICONS);
+ 
+ 	/* Figure out the max width and height. */
+-	for (p = switcher->priv->proxies; p != NULL; p = p->next) {
++	for (p = items; p != NULL; p = p->next) {
+ 		GtkWidget *widget = p->data;
+ 		GtkRequisition requisition;
+ 
+@@ -105,13 +139,13 @@ shell_switcher_layout_actions (EShellSwitcher *switcher)
+ 	/* Assign buttons to rows. */
+ 	rows = g_new0 (GList *, num_btns / btns_per_row + 1);
+ 
+-	if (!icons_only && num_btns % btns_per_row != 0 && switcher->priv->proxies) {
+-		rows[0] = g_list_append (rows[0], switcher->priv->proxies->data);
++	if (!icons_only && num_btns % btns_per_row != 0 && items) {
++		rows[0] = g_list_append (rows[0], items->data);
+ 
+-		p = switcher->priv->proxies->next;
++		p = items->next;
+ 		row_number = p ? 1 : 0;
+ 	} else {
+-		p = switcher->priv->proxies;
++		p = items;
+ 		row_number = 0;
+ 	}
+ 
+@@ -157,6 +191,7 @@ shell_switcher_layout_actions (EShellSwitcher *switcher)
+ 	for (i = 0; i <= row_last; i++)
+ 		g_list_free (rows[i]);
+ 	g_free (rows);
++	g_list_free (items);
+ 
+ 	return y - allocation.y - V_PADDING;
+ }
+@@ -184,18 +219,46 @@ shell_switcher_layout_rail (EShellSwitcher *switcher,
+ 			    const GtkAllocation *allocation)
+ {
+ 	GList *link;
+-	gint rail_width, x, y;
++	gint rail_width, x, y, y_end;
+ 	gboolean rtl;
+ 
+ 	rail_width = shell_switcher_rail_width (switcher);
+ 	rtl = gtk_widget_get_direction (GTK_WIDGET (switcher)) == GTK_TEXT_DIR_RTL;
+ 	x = rtl ? allocation->x + allocation->width - rail_width + H_PADDING : allocation->x + H_PADDING;
+ 	y = allocation->y + V_PADDING;
++	y_end = allocation->y + allocation->height - V_PADDING;
++
++	/* Pinned buttons stack up from the bottom edge. */
++	for (link = g_list_last (switcher->priv->proxies); link; link = g_list_previous (link)) {
++		GtkAllocation child_allocation;
++		GtkRequisition requisition;
++
++		if (!g_object_get_data (link->data, RAIL_PINNED_KEY) ||
++		    !gtk_widget_get_visible (link->data))
++			continue;
++
++		gtk_widget_get_preferred_size (link->data, &requisition, NULL);
++
++		y_end -= requisition.height;
++
++		child_allocation.x = x;
++		child_allocation.y = MAX (y, y_end);
++		child_allocation.width = rail_width - 2 * H_PADDING;
++		child_allocation.height = requisition.height;
++
++		gtk_widget_size_allocate (link->data, &child_allocation);
++
++		y_end -= V_PADDING;
++	}
+ 
+ 	for (link = switcher->priv->proxies; link; link = g_list_next (link)) {
+ 		GtkAllocation child_allocation;
+ 		GtkRequisition requisition;
+ 
++		if (g_object_get_data (link->data, RAIL_PINNED_KEY) ||
++		    !gtk_widget_get_visible (link->data))
++			continue;
++
+ 		gtk_widget_get_preferred_size (link->data, &requisition, NULL);
+ 
+ 		child_allocation.x = x;
+@@ -372,6 +435,9 @@ shell_switcher_get_preferred_height (GtkWidget *switcher_widget,
+ 		GtkWidget *widget = iter->data;
+ 		gint child_min, child_nat;
+ 
++		if (shell_switcher_is_rail_item (widget))
++			continue;
++
+ 		gtk_widget_get_preferred_height (
+ 			widget, &child_min, &child_nat);
+ 
+@@ -926,8 +992,6 @@ void
+ e_shell_switcher_set_visible (EShellSwitcher *switcher,
+                               gboolean visible)
+ {
+-	GList *iter;
+-
+ 	g_return_if_fail (E_IS_SHELL_SWITCHER (switcher));
+ 
+ 	if (switcher->priv->toolbar_visible == visible)
+@@ -935,8 +999,7 @@ e_shell_switcher_set_visible (EShellSwitcher *switcher,
+ 
+ 	switcher->priv->toolbar_visible = visible;
+ 
+-	for (iter = switcher->priv->proxies; iter != NULL; iter = iter->next)
+-		g_object_set (iter->data, "visible", visible, NULL);
++	shell_switcher_update_visibility (switcher);
+ 
+ 	gtk_widget_queue_resize (GTK_WIDGET (switcher));
+ 
+@@ -987,6 +1050,8 @@ e_shell_switcher_set_rail (EShellSwitcher *switcher,
+ 	else
+ 		gtk_style_context_remove_class (gtk_widget_get_style_context (GTK_WIDGET (switcher)), "dx-rail");
+ 
++	shell_switcher_update_visibility (switcher);
++
+ 	g_list_foreach (
+ 		switcher->priv->proxies,
+ 		(GFunc) gtk_tool_item_toolbar_reconfigured, NULL);
+@@ -995,3 +1060,83 @@ e_shell_switcher_set_rail (EShellSwitcher *switcher,
+ 
+ 	g_object_notify_by_pspec (G_OBJECT (switcher), properties[PROP_RAIL]);
+ }
++
++/**
++ * e_shell_switcher_add_rail_action:
++ * @switcher: an #EShellSwitcher
++ * @action: an #EUIAction
++ * @icon_name: (nullable): icon to show instead of the @action's icon
++ * @style_class: (nullable): a CSS style class for the button
++ * @position: index among the switcher buttons, or -1 to append
++ * @pin_to_end: whether to pin the button to the bottom of the rail
++ *
++ * Adds a button for @action which shows only while @switcher is in rail
++ * mode. A stateful boolean @action gets a toggle button.
++ *
++ * Since: 3.62
++ **/
++void
++e_shell_switcher_add_rail_action (EShellSwitcher *switcher,
++				  EUIAction *action,
++				  const gchar *icon_name,
++				  const gchar *style_class,
++				  gint position,
++				  gboolean pin_to_end)
++{
++	GtkToolItem *tool_item;
++	GtkWidget *widget;
++	GVariant *state;
++	gchar full_name[128];
++
++	g_return_if_fail (E_IS_SHELL_SWITCHER (switcher));
++	g_return_if_fail (E_IS_UI_ACTION (action));
++
++	state = g_action_get_state (G_ACTION (action));
++	if (state && g_variant_is_of_type (state, G_VARIANT_TYPE_BOOLEAN))
++		tool_item = gtk_toggle_tool_button_new ();
++	else
++		tool_item = gtk_tool_button_new (NULL, NULL);
++	g_clear_pointer (&state, g_variant_unref);
++
++	gtk_tool_button_set_use_underline (GTK_TOOL_BUTTON (tool_item), TRUE);
++	gtk_tool_button_set_label (GTK_TOOL_BUTTON (tool_item), e_ui_action_get_label (action));
++
++	if (icon_name && *icon_name)
++		gtk_tool_button_set_icon_name (GTK_TOOL_BUTTON (tool_item), icon_name);
++	else
++		e_binding_bind_property (
++			action, "icon-name",
++			tool_item, "icon-name",
++			G_BINDING_SYNC_CREATE);
++
++	widget = GTK_WIDGET (tool_item);
++
++	e_binding_bind_property (
++		action, "tooltip",
++		widget, "tooltip-text",
++		G_BINDING_SYNC_CREATE);
++
++	e_binding_bind_property (
++		action, "sensitive",
++		widget, "sensitive",
++		G_BINDING_SYNC_CREATE);
++
++	g_warn_if_fail (g_snprintf (full_name, sizeof (full_name), "%s.%s",
++		e_ui_action_get_map_name (action),
++		g_action_get_name (G_ACTION (action))) < sizeof (full_name));
++	gtk_actionable_set_action_name (GTK_ACTIONABLE (widget), full_name);
++
++	g_object_set_data (G_OBJECT (widget), RAIL_ITEM_KEY, GINT_TO_POINTER (1));
++	if (pin_to_end)
++		g_object_set_data (G_OBJECT (widget), RAIL_PINNED_KEY, GINT_TO_POINTER (1));
++
++	if (style_class && *style_class)
++		gtk_style_context_add_class (gtk_widget_get_style_context (widget), style_class);
++
++	gtk_widget_set_visible (widget, switcher->priv->toolbar_visible && switcher->priv->rail);
++
++	switcher->priv->proxies = g_list_insert (switcher->priv->proxies, widget, position);
++
++	gtk_widget_set_parent (widget, GTK_WIDGET (switcher));
++	gtk_widget_queue_resize (GTK_WIDGET (switcher));
++}
+diff --git a/src/shell/e-shell-switcher.h b/src/shell/e-shell-switcher.h
+index 1ef207b1d71d165030f694b6e100b53e77ac796e..f8d7a94511665838153e221d026229a6f7e2b4d6 100644
+--- a/src/shell/e-shell-switcher.h
++++ b/src/shell/e-shell-switcher.h
+@@ -69,6 +69,13 @@ void		e_shell_switcher_set_visible	(EShellSwitcher *switcher,
+ gboolean	e_shell_switcher_get_rail	(EShellSwitcher *switcher);
+ void		e_shell_switcher_set_rail	(EShellSwitcher *switcher,
+ 						 gboolean rail);
++void		e_shell_switcher_add_rail_action
++						(EShellSwitcher *switcher,
++						 EUIAction *action,
++						 const gchar *icon_name,
++						 const gchar *style_class,
++						 gint position,
++						 gboolean pin_to_end);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/shell/e-shell-view.c b/src/shell/e-shell-view.c
+index 12821d9768da24119e6c55f6aa65f35390b2a7ce..d3f00fbc1afa6118481567403e98126e30b25c42 100644
+--- a/src/shell/e-shell-view.c
++++ b/src/shell/e-shell-view.c
+@@ -811,8 +811,16 @@ action_search_options_cb (EUIAction *action,
+ {
+ 	EShellView *self = user_data;
+ 	EShellSearchbar *search_bar;
++	EUIAction *show_action;
+ 	GtkWidget *popup_menu;
+ 
++	/* Reveal a hidden search bar first; that focuses its entry. */
++	show_action = e_ui_manager_get_action (self->priv->ui_manager, "show-searchbar");
++	if (show_action && !e_ui_action_get_active (show_action)) {
++		e_ui_action_set_active (show_action, TRUE);
++		return;
++	}
++
+ 	search_bar = E_SHELL_SEARCHBAR (e_shell_view_get_searchbar (self));
+ 	if (!e_shell_searchbar_search_entry_has_focus (search_bar)) {
+ 		e_shell_searchbar_search_entry_grab_focus (search_bar);
+@@ -1029,6 +1037,10 @@ action_shell_view_customize_toolbar_cb (EUIAction *action,
+ 	e_shell_view_run_ui_customize_dialog (self, NULL);
+ }
+ 
++static void shell_view_show_searchbar_cb (EUIAction *action,
++					  GParamSpec *param,
++					  gpointer user_data);
++
+ static void
+ shell_view_init_ui_data (EShellView *self)
+ {
+@@ -1079,6 +1091,13 @@ shell_view_init_ui_data (EShellView *self)
+ 
+ 	static const EUIActionEntry show_entries[] = {
+ 
++		{ "show-searchbar",
++		  "edit-find-symbolic",
++		  N_("_Search"),
++		  NULL,
++		  N_("Show the search bar"),
++		  NULL, NULL, "false", NULL },
++
+ 		{ "show-menubar",
+ 		  NULL,
+ 		  N_("Show _Menu Bar"),
+@@ -1247,6 +1266,10 @@ shell_view_init_ui_data (EShellView *self)
+ 	/* Fine tuning. */
+ 	e_ui_action_set_sensitive (e_ui_manager_get_action (self->priv->ui_manager, "search-quick"), FALSE);
+ 
++	e_signal_connect_notify_object (
++		e_ui_manager_get_action (self->priv->ui_manager, "show-searchbar"), "notify::active",
++		G_CALLBACK (shell_view_show_searchbar_cb), self, 0);
++
+ 	e_binding_bind_property (
+ 		self, "menubar-visible",
+ 		e_ui_manager_get_action (self->priv->ui_manager, "show-menubar"), "active",
+@@ -1316,6 +1339,39 @@ shell_view_init_ui_data (EShellView *self)
+ 		G_CALLBACK (shell_view_populate_new_menu), self, G_CONNECT_SWAPPED);
+ }
+ 
++static void
++shell_view_show_searchbar_cb (EUIAction *action,
++			      GParamSpec *param,
++			      gpointer user_data)
++{
++	EShellView *self = user_data;
++	EShellSearchbar *searchbar;
++	gboolean active, was_visible;
++
++	if (!self->priv->searchbar)
++		return;
++
++	active = e_ui_action_get_active (action);
++	was_visible = gtk_widget_get_visible (self->priv->searchbar);
++
++	gtk_widget_set_visible (self->priv->searchbar, active);
++
++	if (!E_IS_SHELL_SEARCHBAR (self->priv->searchbar))
++		return;
++
++	searchbar = E_SHELL_SEARCHBAR (self->priv->searchbar);
++
++	if (active) {
++		if (!was_visible)
++			e_shell_searchbar_search_entry_grab_focus (searchbar);
++	} else {
++		/* Nothing may keep filtering behind a hidden search bar. */
++		if (e_shell_searchbar_search_entry_has_focus (searchbar))
++			e_shell_content_focus_search_results (E_SHELL_CONTENT (self->priv->shell_content));
++		e_shell_searchbar_reset (searchbar);
++	}
++}
++
+ static void
+ shell_view_menubar_deactivate_cb (GtkWidget *menu_bar,
+ 				  gpointer user_data)
+@@ -2251,6 +2307,17 @@ shell_view_constructed (GObject *object)
+ 	e_shell_window_fill_switcher_actions (shell_view->priv->shell_window, shell_view->priv->ui_manager,
+ 		E_SHELL_SWITCHER (shell_view->priv->switcher));
+ 
++	/* Rail extras: Search after the first (Mail) button, Settings at the bottom. */
++	action = e_ui_manager_get_action (shell_view->priv->ui_manager, "show-searchbar");
++	if (action && shell_view->priv->searchbar)
++		e_shell_switcher_add_rail_action (E_SHELL_SWITCHER (shell_view->priv->switcher),
++			action, "edit-find-symbolic", "dx-rail-search", 1, FALSE);
++
++	action = e_ui_manager_get_action (shell_view->priv->ui_manager, "preferences");
++	if (action)
++		e_shell_switcher_add_rail_action (E_SHELL_SWITCHER (shell_view->priv->switcher),
++			action, "emblem-system-symbolic", "dx-rail-settings", -1, TRUE);
++
+ 	shell_view_update_view_menu (shell_view);
+ 	shell_view_update_search_menu (shell_view);
+ 
+@@ -2309,7 +2376,10 @@ shell_view_construct_searchbar (EShellView *shell_view)
+ 
+ 	widget = shell_view_class->new_shell_searchbar (shell_view);
+ 	e_shell_content_set_searchbar (shell_content, widget);
+-	gtk_widget_show (widget);
++
++	/* Hidden until the "show-searchbar" action reveals it. */
++	gtk_widget_set_no_show_all (widget, TRUE);
++	gtk_widget_hide (widget);
+ 
+ 	return widget;
+ }

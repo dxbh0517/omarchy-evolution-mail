@@ -36,7 +36,7 @@ Patch-Name: <slug used for the file name>
 
 `patches-check` fails a patch without `Upstream-Status:` or `Covers:`.
 
-**Size budget:** each patch changes at most 400 lines in upstream files
+**Size budget:** each patch changes at most 400 lines in upstream files (files in the pristine tarball; files our patches add are exempt)
 (added + removed, `git apply --numstat`). `patches-export` fails when a
 patch is over (`DXP_MAX_LINES` overrides). New logic goes into the module.
 

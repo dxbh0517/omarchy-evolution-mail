@@ -1,0 +1,455 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 12:37:00 -0500
+Subject: [PATCH] mail: sidebar quota at startup, account rows aligned
+
+The storage footer loads the default account's quota at startup and when
+a search folder is shown. Account avatars and folder rows line up with
+the Mailboxes icons and labels.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A3 (sidebar)
+Patch-Name: mail-sidebar-quota-startup
+---
+ src/mail/em-folder-tree.c               |  73 ++++++++--
+ src/modules/mail/e-mail-shell-sidebar.c | 181 +++++++++++++++++++++---
+ 2 files changed, 222 insertions(+), 32 deletions(-)
+
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index bb5e94a9fd86e15d84e1489af42ee52b6f5553a2..ede884dff4a653d936d578fd7bd1f098a3c61674 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -1006,6 +1006,22 @@ em_folder_tree_count_renderer_init (EMFolderTreeCountRenderer *renderer)
+  * same palette. The circle's font comes from ".dx-sidebar-account-avatar". */
+ #define FOLDER_TREE_AVATAR_SIZE 20
+ 
++/* The avatar lines up with the icons of the "Mailboxes" rows above the tree
++ * (row margin 10px + padding 10px, 16px icons; see .dx-sidebar-list; the
++ * tree itself is inset 10px by .dx-sidebar treeview.view): the
++ * circle starts FOLDER_TREE_AVATAR_LEAD after the cell's start and the name
++ * FOLDER_TREE_AVATAR_GAP after the circle, under the rows' labels. */
++#define FOLDER_TREE_AVATAR_LEAD 6
++#define FOLDER_TREE_AVATAR_GAP 6
++#define FOLDER_TREE_AVATAR_WIDTH (FOLDER_TREE_AVATAR_LEAD + FOLDER_TREE_AVATAR_SIZE + FOLDER_TREE_AVATAR_GAP)
++
++/* Sectioned, each folder level steps in by this much; a spacer before the
++ * folder icon puts an account's top folders under the account's name, past
++ * the text renderer's own 2px padding. */
++#define FOLDER_TREE_SUBFOLDER_INDENT 16
++#define FOLDER_TREE_ICON_XPAD 4
++#define FOLDER_TREE_FOLDER_SPACER (FOLDER_TREE_AVATAR_WIDTH + 2 - FOLDER_TREE_SUBFOLDER_INDENT - FOLDER_TREE_ICON_XPAD)
++
+ typedef GtkCellRendererText EMFolderTreeAvatarRenderer;
+ typedef GtkCellRendererTextClass EMFolderTreeAvatarRendererClass;
+ 
+@@ -1019,14 +1035,10 @@ folder_tree_avatar_renderer_get_preferred_width (GtkCellRenderer *cell,
+ 						 gint *minimum_size,
+ 						 gint *natural_size)
+ {
+-	gint xpad = 0;
+-
+-	gtk_cell_renderer_get_padding (cell, &xpad, NULL);
+-
+ 	if (minimum_size)
+-		*minimum_size = FOLDER_TREE_AVATAR_SIZE + 2 * xpad;
++		*minimum_size = FOLDER_TREE_AVATAR_WIDTH;
+ 	if (natural_size)
+-		*natural_size = FOLDER_TREE_AVATAR_SIZE + 2 * xpad;
++		*natural_size = FOLDER_TREE_AVATAR_WIDTH;
+ }
+ 
+ static void
+@@ -1073,7 +1085,7 @@ folder_tree_avatar_renderer_render (GtkCellRenderer *cell,
+ 	gdouble cx, cy;
+ 	gint diameter;
+ 
+-	diameter = MIN (FOLDER_TREE_AVATAR_SIZE, MIN (cell_area->width, cell_area->height));
++	diameter = MIN (FOLDER_TREE_AVATAR_SIZE, MIN (cell_area->width - FOLDER_TREE_AVATAR_LEAD, cell_area->height));
+ 	if (diameter < 4)
+ 		return;
+ 
+@@ -1083,7 +1095,7 @@ folder_tree_avatar_renderer_render (GtkCellRenderer *cell,
+ 		gdk_rgba_parse (&fill, "#56606e");
+ 	g_unichar_to_utf8 (e_cell_avatar_initial (name ? name : ""), letter);
+ 
+-	cx = cell_area->x + cell_area->width / 2.0;
++	cx = cell_area->x + FOLDER_TREE_AVATAR_LEAD + diameter / 2.0;
+ 	cy = cell_area->y + cell_area->height / 2.0;
+ 
+ 	cairo_save (cr);
+@@ -1133,7 +1145,7 @@ em_folder_tree_avatar_renderer_class_init (EMFolderTreeAvatarRendererClass *clas
+ static void
+ em_folder_tree_avatar_renderer_init (EMFolderTreeAvatarRenderer *renderer)
+ {
+-	g_object_set (renderer, "xpad", 2, "ypad", 0, NULL);
++	g_object_set (renderer, "xpad", 0, "ypad", 0, NULL);
+ }
+ 
+ static void
+@@ -1164,6 +1176,24 @@ folder_tree_render_avatar (GtkTreeViewColumn *column,
+ 	g_clear_object (&service);
+ }
+ 
++/* Sectioned, the empty space before a folder's icon (see
++ * FOLDER_TREE_FOLDER_SPACER). */
++static void
++folder_tree_render_folder_spacer (GtkTreeViewColumn *column,
++				  GtkCellRenderer *renderer,
++				  GtkTreeModel *model,
++				  GtkTreeIter *iter,
++				  gpointer user_data)
++{
++	EMFolderTree *self = user_data;
++	gboolean is_store = FALSE;
++
++	if (self->priv->sectioned)
++		gtk_tree_model_get (model, iter, COL_BOOL_IS_STORE, &is_store, -1);
++
++	g_object_set (renderer, "visible", self->priv->sectioned && !is_store, NULL);
++}
++
+ static void
+ folder_tree_render_unread_count (GtkTreeViewColumn *column,
+ 				 GtkCellRenderer *renderer,
+@@ -1334,6 +1364,10 @@ folder_tree_render_icon (GtkTreeViewColumn *column,
+ 		COL_GICON_CUSTOM_ICON, &custom_icon,
+ 		-1);
+ 
++	/* Sectioned, a gap between the icon and the folder name like the
++	 * Mailboxes rows; the spacer before it gives up the same amount. */
++	gtk_cell_renderer_set_padding (renderer, self->priv->sectioned ? FOLDER_TREE_ICON_XPAD : 0, 0);
++
+ 	if (!icon_name && !custom_icon)
+ 		return;
+ 
+@@ -1442,7 +1476,7 @@ em_folder_tree_query_tooltip_cb (GtkTreeView *tree_view,
+ 	if (is_store && service && status_code != EMFT_STATUS_CODE_UNKNOWN && CAMEL_IS_NETWORK_SERVICE (service)) {
+ 		GtkTreeViewColumn *column;
+ 
+-		column = gtk_tree_view_get_column (tree_view, 1);
++		column = gtk_tree_view_get_column (tree_view, 0);
+ 
+ 		gtk_tree_view_set_tooltip_cell (tree_view, tooltip, path, column, renderer);
+ 
+@@ -1850,6 +1884,16 @@ folder_tree_constructed (GObject *object)
+ 		column, renderer,
+ 		folder_tree_render_avatar, object, NULL);
+ 
++	/* Puts the folders under the account's name, when sectioned. */
++	renderer = gtk_cell_renderer_pixbuf_new ();
++	gtk_cell_renderer_set_fixed_size (renderer, FOLDER_TREE_FOLDER_SPACER, -1);
++	gtk_cell_renderer_set_padding (renderer, 0, 0);
++	g_object_set (renderer, "visible", FALSE, NULL);
++	gtk_tree_view_column_pack_start (column, renderer, FALSE);
++	gtk_tree_view_column_set_cell_data_func (
++		column, renderer,
++		folder_tree_render_folder_spacer, object, NULL);
++
+ 	renderer = gtk_cell_renderer_pixbuf_new ();
+ 	gtk_tree_view_column_pack_start (column, renderer, FALSE);
+ 	gtk_tree_view_column_add_attribute (
+@@ -1885,8 +1929,8 @@ folder_tree_constructed (GObject *object)
+ 		renderer, "editing-canceled",
+ 		G_CALLBACK (folder_tree_editing_canceled_cb), object);
+ 
+-	column = gtk_tree_view_column_new ();
+-	gtk_tree_view_append_column (tree_view, column);
++	/* The count, status icon and spinner end the same column, so a
++	 * selected row is one shape (a single rounded pill in the theme). */
+ 
+ 	/* Right-aligned unread count pill, used when sectioned. */
+ 	self->priv->count_renderer = g_object_ref_sink (g_object_new (em_folder_tree_count_renderer_get_type (), NULL));
+@@ -4681,10 +4725,11 @@ em_folder_tree_set_sectioned (EMFolderTree *folder_tree,
+ 	folder_tree->priv->sectioned = sectioned;
+ 
+ 	/* Sectioned, rows expand on click (folder_tree_sectioned_toggle_row)
+-	 * and an account's folders line up with its name after the avatar. */
++	 * and an account's folders line up with its name after the avatar,
++	 * their subfolders a step further in. */
+ 	gtk_tree_view_set_show_expanders (GTK_TREE_VIEW (folder_tree), !sectioned);
+ 	gtk_tree_view_set_level_indentation (GTK_TREE_VIEW (folder_tree),
+-		sectioned ? FOLDER_TREE_AVATAR_SIZE + 6 : 0);
++		sectioned ? FOLDER_TREE_SUBFOLDER_INDENT : 0);
+ 
+ 	g_object_notify_by_pspec (G_OBJECT (folder_tree), properties[PROP_SECTIONED]);
+ 
+diff --git a/src/modules/mail/e-mail-shell-sidebar.c b/src/modules/mail/e-mail-shell-sidebar.c
+index 9247123c8872fa7c4e7934e50f1681911b36cc7f..04cf3753b60e50b301948408c65c7920e03d316a 100644
+--- a/src/modules/mail/e-mail-shell-sidebar.c
++++ b/src/modules/mail/e-mail-shell-sidebar.c
+@@ -28,10 +28,10 @@ static const struct {
+ 	gboolean show_count;	/* unread; the total for Drafts */
+ } slot_info[N_SLOTS] = {
+ 	{ N_("Inbox"), "mail-unread-symbolic", CAMEL_FOLDER_TYPE_INBOX, TRUE },
+-	{ N_("Flagged"), "starred-symbolic", 0, TRUE },
++	{ N_("Flagged"), "non-starred-symbolic", 0, TRUE },
+ 	{ N_("Snoozed"), "alarm-symbolic", 0, TRUE },
+ 	{ N_("Sent"), "mail-send-symbolic", CAMEL_FOLDER_TYPE_SENT, FALSE },
+-	{ N_("Drafts"), "document-edit-symbolic", CAMEL_FOLDER_TYPE_DRAFTS, TRUE },
++	{ N_("Drafts"), "text-x-generic-symbolic", CAMEL_FOLDER_TYPE_DRAFTS, TRUE },
+ 	{ N_("Archive"), "package-x-generic-symbolic", CAMEL_FOLDER_TYPE_ARCHIVE, FALSE },
+ 	{ N_("Trash"), "user-trash-symbolic", CAMEL_FOLDER_TYPE_TRASH, FALSE }
+ };
+@@ -46,6 +46,9 @@ struct _EMailShellSidebarPrivate {
+ 	GtkWidget *quota_bar;
+ 	CamelStore *quota_store;
+ 	GCancellable *quota_cancellable;
++	gboolean quota_from_default;	/* not picked by a folder selection */
++	guint quota_attempts;		/* failed lookups of the default's quota */
++	guint quota_retry_id;
+ 
+ 	/* "Mailboxes" above the folder tree, which lists the accounts
+ 	 * under "Accounts", when sectioned. */
+@@ -159,6 +162,37 @@ mail_shell_sidebar_model_row_changed_cb (GtkTreeModel *model,
+ 		mail_shell_sidebar_selection_changed_cb (E_SHELL_SIDEBAR (mail_shell_sidebar), selection);
+ }
+ 
++static void mail_shell_sidebar_ensure_quota (EMailShellSidebar *self, gboolean force);
++
++static gboolean
++mail_shell_sidebar_quota_retry_cb (gpointer user_data)
++{
++	EMailShellSidebar *self = user_data;
++
++	self->priv->quota_retry_id = 0;
++	mail_shell_sidebar_ensure_quota (self, FALSE);
++
++	return G_SOURCE_REMOVE;
++}
++
++/* At startup the default account is usually still offline, so its quota
++ * comes back empty: ask again a little later, a few times. */
++static void
++mail_shell_sidebar_quota_retry_later (EMailShellSidebar *self)
++{
++	if (!self->priv->quota_from_default)
++		return;
++
++	/* Forget the store either way, so the next ensure asks again. */
++	g_clear_object (&self->priv->quota_store);
++
++	if (self->priv->quota_retry_id || ++self->priv->quota_attempts >= 6)
++		return;
++
++	self->priv->quota_retry_id = e_named_timeout_add_seconds (
++		10, mail_shell_sidebar_quota_retry_cb, self);
++}
++
+ static void
+ mail_shell_sidebar_quota_info_cb (GObject *source_object,
+ 				  GAsyncResult *result,
+@@ -217,6 +251,9 @@ mail_shell_sidebar_quota_info_cb (GObject *source_object,
+ 
+ 	gtk_widget_set_visible (self->priv->quota_box, found != NULL);
+ 
++	if (!found)
++		mail_shell_sidebar_quota_retry_later (self);
++
+ 	if (quota)
+ 		camel_folder_quota_info_free (quota);
+ 	g_object_unref (self);
+@@ -231,7 +268,7 @@ mail_shell_sidebar_quota_inbox_cb (GObject *source_object,
+ 	EMailShellSidebar *self;
+ 	CamelFolder *folder;
+ 
+-	folder = camel_store_get_inbox_folder_finish (CAMEL_STORE (source_object), result, NULL);
++	folder = camel_store_get_folder_finish (CAMEL_STORE (source_object), result, NULL);
+ 	self = g_weak_ref_get (weak_ref);
+ 
+ 	if (self && CAMEL_STORE (source_object) == self->priv->quota_store) {
+@@ -243,6 +280,8 @@ mail_shell_sidebar_quota_inbox_cb (GObject *source_object,
+ 			weak_ref = NULL;
+ 		} else {
+ 			gtk_widget_set_visible (self->priv->quota_box, FALSE);
++
++			mail_shell_sidebar_quota_retry_later (self);
+ 		}
+ 	}
+ 
+@@ -252,6 +291,111 @@ mail_shell_sidebar_quota_inbox_cb (GObject *source_object,
+ 	g_clear_object (&self);
+ }
+ 
++static void
++mail_shell_sidebar_load_quota (EMailShellSidebar *self,
++			       CamelStore *store,
++			       gboolean from_default)
++{
++	self->priv->quota_from_default = from_default;
++
++	if (store == self->priv->quota_store)
++		return;
++
++	if (self->priv->quota_cancellable)
++		g_cancellable_cancel (self->priv->quota_cancellable);
++	g_clear_object (&self->priv->quota_cancellable);
++	g_set_object (&self->priv->quota_store, store);
++
++	self->priv->quota_cancellable = g_cancellable_new ();
++
++	/* By name: the store's Inbox lookup needs folder info that is not
++	 * there yet at startup. */
++	camel_store_get_folder (
++		store, "INBOX", 0, G_PRIORITY_LOW,
++		self->priv->quota_cancellable,
++		mail_shell_sidebar_quota_inbox_cb,
++		e_weak_ref_new (self));
++}
++
++static gboolean
++mail_shell_sidebar_is_quota_store (CamelService *service)
++{
++	const gchar *uid;
++
++	/* Only remote, synchronising stores (IMAP, Exchange) have a quota;
++	 * this also skips local mail, search folders and news feeds. */
++	if (!CAMEL_IS_OFFLINE_STORE (service) || CAMEL_IS_VEE_STORE (service))
++		return FALSE;
++
++	uid = camel_service_get_uid (service);
++
++	return g_strcmp0 (uid, E_MAIL_SESSION_LOCAL_UID) != 0 &&
++		g_strcmp0 (uid, E_MAIL_SESSION_VFOLDER_UID) != 0;
++}
++
++/* The default mail account's store, else the first enabled one's. */
++static CamelStore *
++mail_shell_sidebar_ref_default_quota_store (EMailShellSidebar *self)
++{
++	EMailSession *session = em_folder_tree_get_session (EM_FOLDER_TREE (self->priv->folder_tree));
++	ESourceRegistry *registry = e_mail_session_get_registry (session);
++	CamelService *service = NULL;
++	ESource *source;
++	GList *list, *link;
++
++	source = e_source_registry_ref_default_mail_account (registry);
++	if (source && e_source_registry_check_enabled (registry, source))
++		service = camel_session_ref_service (CAMEL_SESSION (session), e_source_get_uid (source));
++	g_clear_object (&source);
++
++	if (service && !mail_shell_sidebar_is_quota_store (service))
++		g_clear_object (&service);
++
++	list = service ? NULL : e_source_registry_list_enabled (registry, E_SOURCE_EXTENSION_MAIL_ACCOUNT);
++
++	for (link = list; link && !service; link = g_list_next (link)) {
++		service = camel_session_ref_service (CAMEL_SESSION (session), e_source_get_uid (link->data));
++
++		if (service && !mail_shell_sidebar_is_quota_store (service))
++			g_clear_object (&service);
++	}
++
++	g_list_free_full (list, g_object_unref);
++
++	return service ? CAMEL_STORE (service) : NULL;
++}
++
++/* With no account folder selected, as with All Inboxes at startup, the
++ * footer shows the default account's quota; @force picks it again after
++ * the default account changed, unless a folder selection chose another. */
++static void
++mail_shell_sidebar_ensure_quota (EMailShellSidebar *self,
++				 gboolean force)
++{
++	CamelStore *store;
++
++	if (!self->priv->folder_tree)
++		return;
++
++	if (self->priv->quota_store && !(force && self->priv->quota_from_default))
++		return;
++
++	store = mail_shell_sidebar_ref_default_quota_store (self);
++
++	if (store)
++		mail_shell_sidebar_load_quota (self, store, TRUE);
++
++	g_clear_object (&store);
++}
++
++static void
++mail_shell_sidebar_default_account_changed_cb (EMailShellSidebar *self)
++{
++	self->priv->quota_attempts = 0;
++
++	mail_shell_sidebar_ensure_quota (self, TRUE);
++}
++
+ /* Selects the list row of the tree's selected folder, if any. */
+ static void
+ mail_shell_sidebar_sync_lists (EMailShellSidebar *self)
+@@ -513,6 +657,7 @@ mail_shell_sidebar_sections_timeout_cb (gpointer user_data)
+ 	gtk_widget_set_visible (self->priv->titles[1], sectioned);
+ 
+ 	mail_shell_sidebar_sync_lists (self);
++	mail_shell_sidebar_ensure_quota (self, FALSE);
+ 
+ 	return G_SOURCE_REMOVE;
+ }
+@@ -629,23 +774,14 @@ mail_shell_sidebar_folder_selected_cb (EMFolderTree *folder_tree,
+ 
+ 	mail_shell_sidebar_sync_lists (self);
+ 
+-	/* Search folders have no quota; keep the last account's. */
+-	if (!CAMEL_IS_STORE (store) || CAMEL_IS_VEE_STORE (store) ||
+-	    store == self->priv->quota_store)
++	/* Search folders have no quota; keep the last account's, or show
++	 * the default account's when there is none yet. */
++	if (!CAMEL_IS_STORE (store) || CAMEL_IS_VEE_STORE (store)) {
++		mail_shell_sidebar_ensure_quota (self, FALSE);
+ 		return;
++	}
+ 
+-	if (self->priv->quota_cancellable)
+-		g_cancellable_cancel (self->priv->quota_cancellable);
+-	g_clear_object (&self->priv->quota_cancellable);
+-	g_set_object (&self->priv->quota_store, store);
+-
+-	self->priv->quota_cancellable = g_cancellable_new ();
+-
+-	camel_store_get_inbox_folder (
+-		store, G_PRIORITY_LOW,
+-		self->priv->quota_cancellable,
+-		mail_shell_sidebar_quota_inbox_cb,
+-		e_weak_ref_new (self));
++	mail_shell_sidebar_load_quota (self, store, FALSE);
+ }
+ 
+ static void
+@@ -732,6 +868,7 @@ mail_shell_sidebar_dispose (GObject *object)
+ 	g_clear_object (&self->priv->quota_cancellable);
+ 	g_clear_object (&self->priv->quota_store);
+ 	g_clear_handle_id (&self->priv->sections_timeout_id, g_source_remove);
++	g_clear_handle_id (&self->priv->quota_retry_id, g_source_remove);
+ 	for (ii = 0; ii < N_SLOTS; ii++) {
+ 		g_clear_object (&self->priv->slot_stores[ii]);
+ 		g_clear_pointer (&self->priv->slot_names[ii], g_free);
+@@ -806,6 +943,9 @@ mail_shell_sidebar_constructed (GObject *object)
+ 	mail_shell_sidebar_add_section (mail_shell_sidebar, GTK_BOX (container), 1, _("Accounts"), N_SLOTS, N_SLOTS);
+ 
+ 	widget = e_mail_sidebar_new (session, alert_sink);
++	/* Inset like the Mailboxes rows, so selections are matching pills. */
++	gtk_widget_set_margin_start (widget, 10);
++	gtk_widget_set_margin_end (widget, 10);
+ 	gtk_box_pack_start (GTK_BOX (container), widget, FALSE, FALSE, 0);
+ 	mail_shell_sidebar->priv->folder_tree = g_object_ref (widget);
+ 	gtk_widget_show (widget);
+@@ -855,6 +995,8 @@ mail_shell_sidebar_constructed (GObject *object)
+ 			G_CALLBACK (mail_shell_sidebar_schedule_sections), shell_sidebar, G_CONNECT_SWAPPED);
+ 	g_signal_connect_object (tree_view, "notify::sectioned",
+ 		G_CALLBACK (mail_shell_sidebar_schedule_sections), shell_sidebar, G_CONNECT_SWAPPED);
++	g_signal_connect_object (e_mail_session_get_registry (session), "notify::default-mail-account",
++		G_CALLBACK (mail_shell_sidebar_default_account_changed_cb), shell_sidebar, G_CONNECT_SWAPPED);
+ 
+ 	mail_shell_sidebar_schedule_sections (mail_shell_sidebar);
+ 
+@@ -889,6 +1031,9 @@ mail_shell_sidebar_constructed (GObject *object)
+ 	gtk_level_bar_remove_offset_value (GTK_LEVEL_BAR (widget), GTK_LEVEL_BAR_OFFSET_LOW);
+ 	gtk_level_bar_remove_offset_value (GTK_LEVEL_BAR (widget), GTK_LEVEL_BAR_OFFSET_HIGH);
+ 	gtk_level_bar_remove_offset_value (GTK_LEVEL_BAR (widget), GTK_LEVEL_BAR_OFFSET_FULL);
++	/* The filled block is "dx-quota-ok" up to 85%, then "dx-quota-warn". */
++	gtk_level_bar_add_offset_value (GTK_LEVEL_BAR (widget), "dx-quota-ok", 0.85);
++	gtk_level_bar_add_offset_value (GTK_LEVEL_BAR (widget), "dx-quota-warn", 1.0);
+ 	gtk_box_pack_start (GTK_BOX (container), widget, FALSE, FALSE, 4);
+ 	gtk_widget_show (widget);
+ 	mail_shell_sidebar->priv->quota_bar = widget;

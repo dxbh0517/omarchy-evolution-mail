@@ -1,0 +1,282 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 12:37:00 -0500
+Subject: [PATCH] shell: top bar search group and symbolic search icons
+
+Search, New and the menu pack together at the end of the top bar. The
+compact search entry shows a magnifier and only shows a clear icon while
+there is something to clear.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A6 (top bar)
+Patch-Name: shell-topbar-search-group
+---
+ src/shell/e-shell-searchbar.c | 107 +++++++++++++++++++++++++++++++---
+ src/shell/e-shell-topbar.c    |  41 +++++++++----
+ 2 files changed, 131 insertions(+), 17 deletions(-)
+
+diff --git a/src/shell/e-shell-searchbar.c b/src/shell/e-shell-searchbar.c
+index 455ce2404225d61e31f906cb347430e6a01438f3..934610b78f8dcd0011801b8ab8739a8fb5868ea5 100644
+--- a/src/shell/e-shell-searchbar.c
++++ b/src/shell/e-shell-searchbar.c
+@@ -225,6 +225,35 @@ shell_searchbar_reveal_if_searching (EShellSearchbar *searchbar)
+ 	}
+ }
+ 
++/* The compact entry shows a magnifier, which still opens the search
++ * options, and a neutral clear icon only while there is something to
++ * clear: typed text or an advanced search. */
++static void
++shell_searchbar_update_entry_icons (EShellSearchbar *searchbar)
++{
++	GtkEntry *entry;
++	const gchar *search_text;
++	const gchar *clear_icon = NULL;
++	EShellView *shell_view;
++
++	if (!searchbar->priv->compact)
++		return;
++
++	entry = GTK_ENTRY (searchbar->priv->search_entry);
++	shell_view = e_shell_searchbar_get_shell_view (searchbar);
++	search_text = gtk_entry_get_text (entry);
++
++	if ((search_text && *search_text) ||
++	    (shell_view && e_shell_view_get_search_rule (shell_view) != NULL))
++		clear_icon = "edit-clear-symbolic";
++
++	if (g_strcmp0 (gtk_entry_get_icon_name (entry, GTK_ENTRY_ICON_PRIMARY), "edit-find-symbolic") != 0)
++		gtk_entry_set_icon_from_icon_name (entry, GTK_ENTRY_ICON_PRIMARY, "edit-find-symbolic");
++
++	if (g_strcmp0 (gtk_entry_get_icon_name (entry, GTK_ENTRY_ICON_SECONDARY), clear_icon) != 0)
++		gtk_entry_set_icon_from_icon_name (entry, GTK_ENTRY_ICON_SECONDARY, clear_icon);
++}
++
+ static void
+ shell_searchbar_update_search_widgets (EShellSearchbar *searchbar)
+ {
+@@ -245,7 +274,18 @@ shell_searchbar_update_search_widgets (EShellSearchbar *searchbar)
+ 		(search_text != NULL && *search_text != '\0') ||
+ 		(e_shell_view_get_search_rule (shell_view) != NULL);
+ 
+-	if (sensitive) {
++	shell_searchbar_update_entry_icons (searchbar);
++
++	/* The compact entry sits in the top bar's pill; a class marks an
++	 * active search there instead of the selection colours. */
++	if (searchbar->priv->compact) {
++		if (sensitive)
++			gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-search-active");
++		else
++			gtk_style_context_remove_class (gtk_widget_get_style_context (widget), "dx-search-active");
++
++		gtk_widget_set_name (widget, "searchbar_searchentry");
++	} else if (sensitive) {
+ 		GdkRGBA bg, fg;
+ 		gchar *css;
+ 
+@@ -390,6 +430,8 @@ shell_searchbar_entry_changed_cb (EShellSearchbar *searchbar)
+ 	search_text = e_shell_searchbar_get_search_text (searchbar);
+ 	sensitive = (search_text != NULL && *search_text != '\0');
+ 
++	shell_searchbar_update_entry_icons (searchbar);
++
+ 	if (e_shell_view_is_active (shell_view)) {
+ 		EUIAction *action;
+ 
+@@ -1105,6 +1147,23 @@ e_shell_searchbar_get_shell_view (EShellSearchbar *searchbar)
+ 	return E_SHELL_VIEW (searchbar->priv->shell_view);
+ }
+ 
++/* The compact entry picks its own icons (shell_searchbar_update_entry_icons). */
++static gboolean
++shell_searchbar_icon_name_transform (GBinding *binding,
++				     const GValue *from_value,
++				     GValue *to_value,
++				     gpointer user_data)
++{
++	EShellSearchbar *searchbar = user_data;
++
++	if (searchbar->priv->compact)
++		return FALSE;
++
++	g_value_set_string (to_value, g_value_get_string (from_value));
++
++	return TRUE;
++}
++
+ void
+ e_shell_searchbar_init_ui_data (EShellSearchbar *searchbar)
+ {
+@@ -1121,10 +1180,12 @@ e_shell_searchbar_init_ui_data (EShellSearchbar *searchbar)
+ 		action, "sensitive",
+ 		searchbar->priv->search_entry, "secondary-icon-sensitive",
+ 		G_BINDING_SYNC_CREATE);
+-	e_binding_bind_property (
++	e_binding_bind_property_full (
+ 		action, "icon-name",
+ 		searchbar->priv->search_entry, "secondary-icon-name",
+-		G_BINDING_SYNC_CREATE);
++		G_BINDING_SYNC_CREATE,
++		shell_searchbar_icon_name_transform,
++		NULL, searchbar, NULL);
+ 	e_binding_bind_property (
+ 		action, "tooltip",
+ 		searchbar->priv->search_entry, "secondary-icon-tooltip-text",
+@@ -1136,14 +1197,18 @@ e_shell_searchbar_init_ui_data (EShellSearchbar *searchbar)
+ 		action, "sensitive",
+ 		searchbar->priv->search_entry, "primary-icon-sensitive",
+ 		G_BINDING_SYNC_CREATE);
+-	e_binding_bind_property (
++	e_binding_bind_property_full (
+ 		action, "icon-name",
+ 		searchbar->priv->search_entry, "primary-icon-name",
+-		G_BINDING_SYNC_CREATE);
++		G_BINDING_SYNC_CREATE,
++		shell_searchbar_icon_name_transform,
++		NULL, searchbar, NULL);
+ 	e_binding_bind_property (
+ 		action, "tooltip",
+ 		searchbar->priv->search_entry, "primary-icon-tooltip-text",
+ 		G_BINDING_SYNC_CREATE);
++
++	shell_searchbar_update_entry_icons (searchbar);
+ }
+ 
+ EActionComboBox *
+@@ -1698,10 +1763,38 @@ e_shell_searchbar_set_compact (EShellSearchbar *searchbar,
+ 		e_shell_view_unblock_execute_search (e_shell_searchbar_get_shell_view (searchbar));
+ 	}
+ 
+-	if (compact)
++	if (compact) {
+ 		gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)), "dx-searchbar-compact");
+-	else
++		/* The shell's .header-box padding and border would make the
++		 * top-bar pill taller than the New button beside it. */
++		gtk_style_context_remove_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)), "header-box");
++		shell_searchbar_update_entry_icons (searchbar);
++	} else {
++		EShellView *shell_view = e_shell_searchbar_get_shell_view (searchbar);
++		EUIAction *action;
++		gchar *icon_name;
++
+ 		gtk_style_context_remove_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)), "dx-searchbar-compact");
++		gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (searchbar)), "header-box");
++		gtk_style_context_remove_class (gtk_widget_get_style_context (GTK_WIDGET (entry)), "dx-search-active");
++
++		/* Back to the icons of the actions */
++		action = e_shell_view_get_action (shell_view, "search-options");
++		icon_name = NULL;
++		if (action)
++			g_object_get (action, "icon-name", &icon_name, NULL);
++		gtk_entry_set_icon_from_icon_name (entry, GTK_ENTRY_ICON_PRIMARY, icon_name);
++		g_free (icon_name);
++
++		action = e_shell_view_get_action (shell_view, "search-clear");
++		icon_name = NULL;
++		if (action)
++			g_object_get (action, "icon-name", &icon_name, NULL);
++		gtk_entry_set_icon_from_icon_name (entry, GTK_ENTRY_ICON_SECONDARY, icon_name);
++		g_free (icon_name);
++
++		shell_searchbar_update_search_widgets (searchbar);
++	}
+ 
+ 	/* Re-run the "Show:" and "in" visibility bindings */
+ 	g_object_notify_by_pspec (G_OBJECT (searchbar), properties[PROP_FILTER_VISIBLE]);
+diff --git a/src/shell/e-shell-topbar.c b/src/shell/e-shell-topbar.c
+index 5603d6e0c8454db0cb73015ebe18b5a41be2f22e..6eba84881d09bba5cbcaea811c35196f2ec6244f 100644
+--- a/src/shell/e-shell-topbar.c
++++ b/src/shell/e-shell-topbar.c
+@@ -26,6 +26,13 @@
+ #define BRAND_MARGIN 12
+ #define TOPBAR_HEIGHT 56
+ 
++/* The right-hand group: [search] 12 [New] 4 [⋮] 12; the search pill and
++ * New are 34px tall (see .dx-topbar-search and .dx-topbar-new). */
++#define SEARCH_WIDTH 330
++#define SEARCH_NEW_SPACING 12
++#define NEW_MORE_SPACING 4
++#define END_MARGIN 12
++
+ struct _EShellTopbarPrivate {
+ 	gpointer shell_view;  /* weak pointer */
+ 
+@@ -414,7 +421,7 @@ shell_topbar_constructed (GObject *object)
+ 	EShellTopbar *self = E_SHELL_TOPBAR (object);
+ 	EShellView *shell_view;
+ 	PangoAttrList *attrs;
+-	GtkWidget *box, *widget;
++	GtkWidget *box, *end_box, *widget;
+ 
+ 	/* Chain up to parent's method. */
+ 	G_OBJECT_CLASS (e_shell_topbar_parent_class)->constructed (object);
+@@ -471,7 +478,7 @@ shell_topbar_constructed (GObject *object)
+ 	gtk_label_set_attributes (GTK_LABEL (widget), attrs);
+ 	pango_attr_list_unref (attrs);
+ 
+-	/* The view's own actions */
++	/* The view's own actions; they take the width the other groups leave */
+ 	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
+ 	gtk_widget_set_margin_start (box, 16);
+ 	gtk_widget_set_halign (box, GTK_ALIGN_START);
+@@ -481,29 +488,41 @@ shell_topbar_constructed (GObject *object)
+ 	gtk_widget_show (box);
+ 	self->priv->actions_box = box;
+ 
++	/* Search, New and ⋮ stay together at the right end. The group does
++	 * not expand: the search entry wants to, and would otherwise pull
++	 * free width in between the actions and New. */
++	end_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++	gtk_widget_set_hexpand (end_box, FALSE);
++	gtk_widget_set_halign (end_box, GTK_ALIGN_END);
++	gtk_widget_set_valign (end_box, GTK_ALIGN_CENTER);
++	gtk_widget_set_margin_start (end_box, 12);
++	gtk_widget_set_margin_end (end_box, END_MARGIN);
++	shell_topbar_add_class (end_box, "dx-topbar-end");
++	gtk_box_pack_end (GTK_BOX (self), end_box, FALSE, FALSE, 0);
++	gtk_widget_show (end_box);
++
+ 	/* Search; e_shell_topbar_set_search() fills it */
+ 	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+-	gtk_widget_set_margin_start (box, 12);
+-	gtk_widget_set_size_request (box, 280, -1);
++	gtk_widget_set_hexpand (box, FALSE);
++	gtk_widget_set_size_request (box, SEARCH_WIDTH, -1);
+ 	gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
+ 	gtk_widget_set_no_show_all (box, TRUE);
+ 	shell_topbar_add_class (box, "dx-topbar-search");
+-	gtk_box_pack_start (GTK_BOX (self), box, FALSE, FALSE, 0);
++	gtk_box_pack_start (GTK_BOX (end_box), box, FALSE, FALSE, 0);
+ 	self->priv->search_box = box;
+ 
+ 	/* New */
+ 	widget = shell_topbar_create_new_button (self);
+-	gtk_widget_set_margin_start (widget, 10);
++	gtk_widget_set_margin_start (widget, SEARCH_NEW_SPACING);
+ 	gtk_widget_set_valign (widget, GTK_ALIGN_CENTER);
+-	gtk_box_pack_start (GTK_BOX (self), widget, FALSE, FALSE, 0);
++	gtk_box_pack_start (GTK_BOX (end_box), widget, FALSE, FALSE, 0);
+ 	self->priv->new_button = widget;
+ 
+ 	/* ⋮ */
+ 	widget = shell_topbar_create_more_button (shell_view);
+-	gtk_widget_set_margin_start (widget, 4);
+-	gtk_widget_set_margin_end (widget, 12);
++	gtk_widget_set_margin_start (widget, NEW_MORE_SPACING);
+ 	gtk_widget_set_valign (widget, GTK_ALIGN_CENTER);
+-	gtk_box_pack_start (GTK_BOX (self), widget, FALSE, FALSE, 0);
++	gtk_box_pack_start (GTK_BOX (end_box), widget, FALSE, FALSE, 0);
+ }
+ 
+ static void
+@@ -801,6 +820,8 @@ e_shell_topbar_set_search (EShellTopbar *topbar,
+ 	g_return_if_fail (GTK_IS_WIDGET (searchbar));
+ 	g_return_if_fail (gtk_widget_get_parent (searchbar) == NULL);
+ 
++	/* Fills the pill, whose own width is fixed (hexpand set to FALSE),
++	 * and centres in its height rather than stretching it. */
+ 	gtk_widget_set_hexpand (searchbar, TRUE);
+ 	gtk_widget_set_valign (searchbar, GTK_ALIGN_CENTER);
+ 	gtk_box_pack_start (GTK_BOX (topbar->priv->search_box), searchbar, TRUE, TRUE, 0);

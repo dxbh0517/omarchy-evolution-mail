@@ -9,10 +9,11 @@ static const struct {
 	const gchar *label;
 } themes[] = {
 	{ "auto", N_("Automatic (follow Omarchy light/dark)") },
-	{ "daylight", N_("Daylight") },
-	{ "nightfall", N_("Nightfall") },
-	{ "graphite", N_("Graphite") },
-	{ "sandstone", N_("Sandstone") }
+	{ "daylight", N_("Clear Day") },
+	{ "nightfall", N_("Night Desk") },
+	{ "harbor", N_("Harbor") },
+	{ "ink-bone", N_("Ink & Bone") },
+	{ "signal", N_("Signal") }
 }, densities[] = {
 	{ "compact", N_("Compact") },
 	{ "standard", N_("Standard") },

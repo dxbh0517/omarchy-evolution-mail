@@ -1,0 +1,984 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 17:47:23 -0500
+Subject: [PATCH] mail: category tabs read local tags, classified in the
+ background
+
+Classifying every message with the header rules inside the tab's search
+took about 25 s on a 100k-message inbox, so a tab click looked dead. Each
+message is now classified once in a background pass (newest first, again
+for new mail and after "Move sender to") and the result kept as a local
+user tag, "dx-category" (never a flag, so nothing reaches the server).
+The tab expressions test that tag; untagged mail stays in Primary.
+
+Upstream-Status: Inappropriate [dxbh feature]
+Covers: DESIGN.md A4 (category tabs)
+Patch-Name: mail-categories-local-tags
+---
+ src/mail/e-mail-categories.c  | 694 ++++++++++++++++++++++++++--------
+ src/mail/e-mail-categories.h  |  13 +
+ src/mail/e-mail-list-header.c |  97 ++++-
+ 3 files changed, 644 insertions(+), 160 deletions(-)
+
+diff --git a/src/mail/e-mail-categories.c b/src/mail/e-mail-categories.c
+index 9cd4307301ac656f95966084c9b84d0d55a7c53e..5c56d951a8de1374af5081fe95724b802298c8c3 100644
+--- a/src/mail/e-mail-categories.c
++++ b/src/mail/e-mail-categories.c
+@@ -3,11 +3,17 @@
+  *
+  * SPDX-FileCopyrightText: (C) 2026 dxbh evolution-mail
+  *
+- * Primary, Transactions, Updates and Promotions: local rules written as
+- * Camel search expressions, so the message list filters with them like
+- * with any search. The four categories never overlap: a per-sender
+- * override wins, then Transactions, then Updates, then Promotions, and
+- * Primary is what is left.
++ * Primary, Transactions, Updates and Promotions. The four categories never
++ * overlap: a per-sender override wins, then Transactions, then Updates, then
++ * Promotions, and Primary is what is left.
++ *
++ * Matching the rules (regexes over from, subject and the mailing-list id) as
++ * a Camel search takes about 25 s on a 100k-message inbox, so a tab click
++ * would look dead. Instead each message is classified once, in a worker
++ * thread, and the result is kept as the local user tag "dx-category" on its
++ * message info. A tab is then the cheap test "(= (user-tag "dx-category") ...)".
++ * User tags live only in the local summary database: unlike user flags
++ * they are never sent to the IMAP server as labels.
+  *
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+@@ -24,39 +30,48 @@
+ 
+ #define MAIL_SCHEMA "org.gnome.evolution.mail"
+ 
++/* The tag on the message info that holds the category id. */
++#define CATEGORY_TAG "dx-category"
++
+ /* Senders read from at most this many of the latest messages. */
+ #define SENDER_SCAN_LIMIT 200
+ #define SENDER_NAMES 3
+ 
+-/* Regexes are POSIX extended and case-insensitive in Camel; they avoid
+- * backslashes, which the s-expression parser would eat. "from" is tried
+- * against the whole header and then against each address alone, which
+- * is what the anchors are written for. */
++/* A quick pass looks at this many of the newest messages only. */
++#define QUICK_PASS_LIMIT 500
++/* Infos tagged between two saves of the summary, to bound memory. */
++#define SAVE_EVERY 4000
++/* The first progress report comes after this many messages, which
++ * covers the first page of the list. */
++#define FIRST_REPORT_AFTER 1500
++
++/* The rules are PCRE (a superset of the POSIX extended syntax they were
++ * written in), caseless. "from" is tried against the whole header and then
++ * against each name and address alone, which is what the anchors are
++ * written for. Every rule reads only fields kept in the folder summary
++ * (subject, from, the mailing-list id), so classifying never loads or
++ * downloads message headers. */
+ 
+ /* Receipts: by subject, or a billing-type sender. */
+-#define RULE_TRANSACTIONS \
+-	"(or (header-regex \"subject\" \"(^|[^a-z])(receipt|invoice|order|payment|payout|shipped|delivery|your purchase|booking|confirmation)\")" \
+-	" (header-regex \"from\" \"^(billing|receipts?|orders?|payments?|invoices?)([+._-][^@]*)?@\"))"
+-
+-/* Every rule reads only fields kept in the folder summary (subject, from,
+- * the mailing-list id), so a search never has to load or download message
+- * headers: on a large IMAP inbox or the unified inbox, a header test such
+- * as List-Unsubscribe would fetch every message's headers from the server.
+- *
+- * Notifications: robot senders and known notification domains. */
+-#define RULE_UPDATES \
+-	"(or (header-regex \"from\" \"^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|updates?|calendar|calendar-notification)([+._-][^@]*)?@\")" \
+-	" (header-regex \"from\" \"@([a-z0-9-]+[.])*(github[.]com|gitlab[.]com|vercel[.]com|google[.]com|calendar[.]google[.]com|linkedin[.]com|facebookmail[.]com|x[.]com|twitter[.]com|slack[.]com|atlassian[.]net)$\"))"
+-
+-/* Marketing: mail from a mailing list (List-Id, kept in the summary as the
+- * mailing-list id); a marketing word in the sender's local part; a bulk
+- * mailer subdomain (e., em., email., mail., news., marketing., ...) in the
+- * sender's domain; or a subject with a strong promotion cue. */
+-#define RULE_PROMOTIONS \
+-	"(or (header-regex \"x-camel-mlist\" \".\")" \
+-	" (header-regex \"from\" \"^[^@]*(newsletter|news|marketing|promo|offers?|deals?|sales?|digest|rewards|members|shop|store|hello|info|email|mailer|campaign)[^@]*@\")" \
+-	" (header-regex \"from\" \"@(e|em|email|emails|mail|mailer|mailing|mg|news|newsletter|marketing|promo|offers|engage|send|go|m|t)[0-9]*[.]\")" \
+-	" (header-regex \"subject\" \"(% ?off|free (express )?shipping|last chance|limited time|black friday|cyber (monday|deal|week|sale)|flash sale|coupon|promo code|sale ends|deals?( end| of)|shop now|ends tonight|last day|final day|save (up to )?[$0-9]|exclusive (offer|deal)|( |^)deals?([ .!,]|$))\"))"
++#define RX_TRANSACTIONS_SUBJECT \
++	"(^|[^a-z])(receipt|invoice|order|payment|payout|shipped|delivery|your purchase|booking|confirmation)"
++#define RX_TRANSACTIONS_FROM \
++	"^(billing|receipts?|orders?|payments?|invoices?)([+._-][^@]*)?@"
++
++/* Notifications: robot senders and known notification domains. */
++#define RX_UPDATES_FROM \
++	"(?:^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|updates?|calendar|calendar-notification)([+._-][^@]*)?@)" \
++	"|(?:@([a-z0-9-]+[.])*(github[.]com|gitlab[.]com|vercel[.]com|google[.]com|calendar[.]google[.]com|linkedin[.]com|facebookmail[.]com|x[.]com|twitter[.]com|slack[.]com|atlassian[.]net)$)"
++
++/* Marketing: a marketing word in the sender's local part, or a bulk mailer
++ * subdomain (e., em., email., mail., news., ...) in the sender's domain. A
++ * mailing-list id (List-Id, kept in the summary) counts too; see classify. */
++#define RX_PROMOTIONS_FROM \
++	"(?:^[^@]*(newsletter|news|marketing|promo|offers?|deals?|sales?|digest|rewards|members|shop|store|hello|info|email|mailer|campaign)[^@]*@)" \
++	"|(?:@(e|em|email|emails|mail|mailer|mailing|mg|news|newsletter|marketing|promo|offers|engage|send|go|m|t)[0-9]*[.])"
++/* ... or a subject with a strong promotion cue. */
++#define RX_PROMOTIONS_SUBJECT \
++	"(% ?off|free (express )?shipping|last chance|limited time|black friday|cyber (monday|deal|week|sale)|flash sale|coupon|promo code|sale ends|deals?( end| of)|shop now|ends tonight|last day|final day|save (up to )?[$0-9]|exclusive (offer|deal)|( |^)deals?([ .!,]|$))"
+ 
+ static const struct {
+ 	const gchar *id;
+@@ -68,10 +83,6 @@ static const struct {
+ 	{ "promotions", N_("Promotions") }
+ };
+ 
+-G_LOCK_DEFINE_STATIC (expressions);
+-static gchar **cached_overrides = NULL;
+-static gchar *cached_expressions[E_MAIL_N_CATEGORIES];
+-
+ const gchar *
+ e_mail_category_to_string (EMailCategory category)
+ {
+@@ -155,89 +166,6 @@ parse_override (const gchar *item,
+ 	return TRUE;
+ }
+ 
+-/* (or (header-matches "from" "a@x") ...) for one category, or for all
+- * overrides when @category is E_MAIL_N_CATEGORIES; NULL when empty. */
+-static gchar *
+-build_override_expr (gchar **overrides,
+-		     EMailCategory category)
+-{
+-	GString *expr;
+-	guint ii, n = 0;
+-
+-	expr = g_string_new ("(or");
+-
+-	for (ii = 0; overrides && overrides[ii]; ii++) {
+-		gchar *address = NULL;
+-		EMailCategory cat;
+-
+-		if (!parse_override (overrides[ii], &address, &cat))
+-			continue;
+-
+-		if (category == E_MAIL_N_CATEGORIES || cat == category) {
+-			g_string_append (expr, " (header-matches \"from\" ");
+-			camel_sexp_encode_string (expr, address);
+-			g_string_append_c (expr, ')');
+-			n++;
+-		}
+-
+-		g_free (address);
+-	}
+-
+-	g_string_append_c (expr, ')');
+-
+-	return g_string_free (expr, n == 0);
+-}
+-
+-static void
+-rebuild_expressions (gchar **overrides)
+-{
+-	gchar *by_override[E_MAIL_N_CATEGORIES];
+-	gchar *any_override;
+-	guint ii;
+-
+-	any_override = build_override_expr (overrides, E_MAIL_N_CATEGORIES);
+-	for (ii = 0; ii < E_MAIL_N_CATEGORIES; ii++)
+-		by_override[ii] = build_override_expr (overrides, ii);
+-
+-	for (ii = 0; ii < E_MAIL_N_CATEGORIES; ii++) {
+-		GString *rule = g_string_new ("");
+-		GString *expr = g_string_new ("");
+-
+-		switch (ii) {
+-		case E_MAIL_CATEGORY_TRANSACTIONS:
+-			g_string_append (rule, RULE_TRANSACTIONS);
+-			break;
+-		case E_MAIL_CATEGORY_UPDATES:
+-			g_string_append (rule, "(and (not " RULE_TRANSACTIONS ") " RULE_UPDATES ")");
+-			break;
+-		case E_MAIL_CATEGORY_PROMOTIONS:
+-			g_string_append (rule, "(and (not " RULE_TRANSACTIONS ") (not " RULE_UPDATES ") " RULE_PROMOTIONS ")");
+-			break;
+-		default:
+-			g_string_append (rule, "(not (or " RULE_TRANSACTIONS " " RULE_UPDATES " " RULE_PROMOTIONS "))");
+-			break;
+-		}
+-
+-		if (any_override == NULL) {
+-			g_string_assign (expr, rule->str);
+-		} else {
+-			if (by_override[ii] != NULL)
+-				g_string_append_printf (expr, "(or %s ", by_override[ii]);
+-			g_string_append_printf (expr, "(and (not %s) %s)", any_override, rule->str);
+-			if (by_override[ii] != NULL)
+-				g_string_append_c (expr, ')');
+-		}
+-
+-		g_free (cached_expressions[ii]);
+-		cached_expressions[ii] = g_string_free (expr, FALSE);
+-		g_string_free (rule, TRUE);
+-	}
+-
+-	for (ii = 0; ii < E_MAIL_N_CATEGORIES; ii++)
+-		g_free (by_override[ii]);
+-	g_free (any_override);
+-}
+-
+ static gchar **
+ dup_overrides (void)
+ {
+@@ -251,52 +179,32 @@ dup_overrides (void)
+ 	return overrides;
+ }
+ 
+-static gboolean
+-strv_equal0 (gchar **a,
+-	     gchar **b)
+-{
+-	if (a == NULL || b == NULL)
+-		return a == b;
+-
+-	return g_strv_equal ((const gchar * const *) a, (const gchar * const *) b);
+-}
+-
+ /**
+  * e_mail_category_get_expression:
+  * @category: an #EMailCategory
+  *
+- * Returns: the category's search expression, without "match-all", with
+- *    the per-sender overrides applied. Valid until the overrides change;
+- *    call from the main thread and copy it for another thread.
++ * Returns: the category's search expression, without "match-all": a test
++ *    of the local classification tag (see e_mail_categories_classify()).
++ *    Primary also takes the messages not classified yet, so nothing
++ *    disappears while a pass is running. Static, valid forever.
+  **/
+ const gchar *
+ e_mail_category_get_expression (EMailCategory category)
+ {
+-	gchar **overrides;
+-	const gchar *expr;
+-
+-	if ((guint) category >= E_MAIL_N_CATEGORIES)
+-		category = E_MAIL_CATEGORY_PRIMARY;
+-
+-	overrides = dup_overrides ();
+-
+-	G_LOCK (expressions);
+-
+-	/* GSettings caches the value; rebuild only when it changed, which
+-	 * also covers callers that run before any change notification. */
+-	if (cached_expressions[0] == NULL || !strv_equal0 (overrides, cached_overrides)) {
+-		rebuild_expressions (overrides);
+-		g_strfreev (cached_overrides);
+-		cached_overrides = g_steal_pointer (&overrides);
++	/* Untagged messages give "" to the comparison, which matches no id. */
++	switch (category) {
++	case E_MAIL_CATEGORY_TRANSACTIONS:
++		return "(= (user-tag \"" CATEGORY_TAG "\") \"transactions\")";
++	case E_MAIL_CATEGORY_UPDATES:
++		return "(= (user-tag \"" CATEGORY_TAG "\") \"updates\")";
++	case E_MAIL_CATEGORY_PROMOTIONS:
++		return "(= (user-tag \"" CATEGORY_TAG "\") \"promotions\")";
++	default:
++		return "(not (or"
++			" (= (user-tag \"" CATEGORY_TAG "\") \"transactions\")"
++			" (= (user-tag \"" CATEGORY_TAG "\") \"updates\")"
++			" (= (user-tag \"" CATEGORY_TAG "\") \"promotions\")))";
+ 	}
+-
+-	expr = cached_expressions[category];
+-
+-	G_UNLOCK (expressions);
+-
+-	g_strfreev (overrides);
+-
+-	return expr;
+ }
+ 
+ gboolean
+@@ -389,6 +297,480 @@ e_mail_category_unset_override (const gchar *address)
+ 	write_override (address, NULL);
+ }
+ 
++/* Classification. */
++
++typedef struct {
++	GRegex *transactions_subject;
++	GRegex *transactions_from;
++	GRegex *updates_from;
++	GRegex *promotions_from;
++	GRegex *promotions_subject;
++} Rules;
++
++static const Rules *
++get_rules (void)
++{
++	static Rules rules;
++	static gsize inited = 0;
++
++	if (g_once_init_enter (&inited)) {
++		GRegexCompileFlags flags = G_REGEX_CASELESS | G_REGEX_OPTIMIZE;
++
++		rules.transactions_subject = g_regex_new (RX_TRANSACTIONS_SUBJECT, flags, 0, NULL);
++		rules.transactions_from = g_regex_new (RX_TRANSACTIONS_FROM, flags, 0, NULL);
++		rules.updates_from = g_regex_new (RX_UPDATES_FROM, flags, 0, NULL);
++		rules.promotions_from = g_regex_new (RX_PROMOTIONS_FROM, flags, 0, NULL);
++		rules.promotions_subject = g_regex_new (RX_PROMOTIONS_SUBJECT, flags, 0, NULL);
++
++		g_warn_if_fail (rules.transactions_subject && rules.transactions_from && rules.updates_from &&
++			rules.promotions_from && rules.promotions_subject);
++
++		g_once_init_leave (&inited, 1);
++	}
++
++	return &rules;
++}
++
++static gboolean
++rule_matches (GRegex *regex,
++	      const gchar *text)
++{
++	return regex != NULL && text != NULL && *text != '\0' &&
++		g_regex_match (regex, text, 0, NULL);
++}
++
++/* Camel's header-regex on "from": the whole header first, then each name
++ * and address alone. */
++static gboolean
++from_matches (GRegex *regex,
++	      const gchar *from,
++	      CamelInternetAddress *cia)
++{
++	const gchar *name, *addr;
++	gint ii;
++
++	if (rule_matches (regex, from))
++		return TRUE;
++
++	for (ii = 0; camel_internet_address_get (cia, ii, &name, &addr); ii++) {
++		/* The address is what the anchors are written for. */
++		if (rule_matches (regex, addr) || rule_matches (regex, name))
++			return TRUE;
++	}
++
++	return FALSE;
++}
++
++/* A sender's override wins; a message from several senders matches none,
++ * as with Camel's exact match. Then the rules, in order of precedence. */
++static EMailCategory
++classify_info (CamelMessageInfo *info,
++	       GHashTable *overrides)
++{
++	const Rules *rules = get_rules ();
++	CamelInternetAddress *cia;
++	const gchar *from, *subject, *mlist;
++	EMailCategory category = E_MAIL_CATEGORY_PRIMARY;
++
++	from = camel_message_info_get_from (info);
++	subject = camel_message_info_get_subject (info);
++	mlist = camel_message_info_get_mlist (info);
++
++	cia = camel_internet_address_new ();
++	if (from != NULL && *from != '\0')
++		camel_address_unformat (CAMEL_ADDRESS (cia), from);
++
++	if (g_hash_table_size (overrides) > 0 && camel_address_length (CAMEL_ADDRESS (cia)) == 1) {
++		const gchar *addr = NULL;
++
++		if (camel_internet_address_get (cia, 0, NULL, &addr) && addr != NULL) {
++			gchar *key = g_ascii_strdown (addr, -1);
++			gpointer value;
++
++			if (g_hash_table_lookup_extended (overrides, key, NULL, &value)) {
++				g_free (key);
++				g_object_unref (cia);
++				return (EMailCategory) GPOINTER_TO_INT (value);
++			}
++
++			g_free (key);
++		}
++	}
++
++	if (rule_matches (rules->transactions_subject, subject) ||
++	    from_matches (rules->transactions_from, from, cia))
++		category = E_MAIL_CATEGORY_TRANSACTIONS;
++	else if (from_matches (rules->updates_from, from, cia))
++		category = E_MAIL_CATEGORY_UPDATES;
++	else if ((mlist != NULL && *mlist != '\0') ||
++		 from_matches (rules->promotions_from, from, cia) ||
++		 rule_matches (rules->promotions_subject, subject))
++		category = E_MAIL_CATEGORY_PROMOTIONS;
++
++	g_object_unref (cia);
++
++	return category;
++}
++
++/* Sets the tag without the notifications and the "flagged for the server"
++ * mark of camel_message_info_set_user_tag(): a pass changes thousands of
++ * infos, which must not flood the folder's "changed" signal (a list
++ * rebuild each) nor queue every message for a flag sync to the server.
++ * The info is only marked dirty, so the summary stores it locally. */
++static void
++tag_info (CamelMessageInfo *info,
++	  const gchar *category_id)
++{
++	camel_message_info_set_abort_notifications (info, TRUE);
++	if (camel_message_info_set_user_tag (info, CATEGORY_TAG, category_id))
++		camel_message_info_set_dirty (info, TRUE);
++	camel_message_info_set_abort_notifications (info, FALSE);
++}
++
++/* The overrides a pass goes by, with a "generation" hashed from them: tags
++ * made with other overrides are stale. Never 0, which is what a folder not
++ * classified yet has. */
++typedef struct {
++	GHashTable *map; /* lower case address -> EMailCategory */
++	gint generation;
++} Overrides;
++
++static void
++overrides_clear (gpointer ptr)
++{
++	g_hash_table_unref (((Overrides *) ptr)->map);
++}
++
++G_LOCK_DEFINE_STATIC (latest);
++static Overrides *latest_overrides = NULL;
++
++static Overrides *
++ref_latest_overrides (void)
++{
++	Overrides *overrides;
++
++	G_LOCK (latest);
++	overrides = g_rc_box_acquire (latest_overrides);
++	G_UNLOCK (latest);
++
++	return overrides;
++}
++
++static void
++unref_overrides (Overrides *overrides)
++{
++	g_rc_box_release_full (overrides, overrides_clear);
++}
++
++typedef struct {
++	GPtrArray *folders; /* CamelFolder *, real folders only */
++	gboolean quick;
++	GCancellable *cancellable;
++	EMailCategoriesProgressFunc progress;
++	gpointer user_data;
++} ClassifyData;
++
++typedef struct {
++	ClassifyData *cd;
++	guint affected[E_MAIL_N_CATEGORIES];
++	gboolean done;
++} ProgressData;
++
++static void
++classify_data_free (ClassifyData *cd)
++{
++	g_ptr_array_unref (cd->folders);
++	g_clear_object (&cd->cancellable);
++	g_free (cd);
++}
++
++static gboolean
++progress_idle_cb (gpointer user_data)
++{
++	ProgressData *pd = user_data;
++	ClassifyData *cd = pd->cd;
++
++	/* The header cancels before it goes away: do not touch its data then. */
++	if (cd->progress != NULL && !g_cancellable_is_cancelled (cd->cancellable))
++		cd->progress (pd->affected, pd->done, cd->user_data);
++
++	if (pd->done)
++		classify_data_free (cd);
++	g_free (pd);
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++report_progress (ClassifyData *cd,
++		 const guint *affected,
++		 gboolean done)
++{
++	ProgressData *pd;
++
++	pd = g_new0 (ProgressData, 1);
++	pd->cd = cd;
++	pd->done = done;
++	memcpy (pd->affected, affected, sizeof (pd->affected));
++
++	g_idle_add (progress_idle_cb, pd);
++}
++
++/* Folders being classified, so that two requests do not run side by side;
++ * the second only asks the first to go over the newest messages again. */
++G_LOCK_DEFINE_STATIC (running);
++static GHashTable *running = NULL; /* CamelFolder * -> GINT_TO_POINTER (1) when asked again */
++
++static gboolean
++running_begin (CamelFolder *folder)
++{
++	gboolean started = TRUE;
++
++	G_LOCK (running);
++	if (running == NULL)
++		running = g_hash_table_new (g_direct_hash, g_direct_equal);
++	if (g_hash_table_contains (running, folder)) {
++		g_hash_table_insert (running, folder, GINT_TO_POINTER (1));
++		started = FALSE;
++	} else {
++		g_hash_table_insert (running, folder, GINT_TO_POINTER (0));
++	}
++	G_UNLOCK (running);
++
++	return started;
++}
++
++/* TRUE when the folder was asked again meanwhile; clears the request, and
++ * leaves the running set when there is none. */
++static gboolean
++running_again (CamelFolder *folder)
++{
++	gboolean again;
++
++	G_LOCK (running);
++	again = GPOINTER_TO_INT (g_hash_table_lookup (running, folder)) != 0;
++	if (again)
++		g_hash_table_insert (running, folder, GINT_TO_POINTER (0));
++	else
++		g_hash_table_remove (running, folder);
++	G_UNLOCK (running);
++
++	return again;
++}
++
++static void
++classify_folder (ClassifyData *cd,
++		 CamelFolder *folder,
++		 gboolean quick,
++		 guint *affected,
++		 guint *processed,
++		 gboolean *first_reported)
++{
++	CamelFolderSummary *summary;
++	GPtrArray *uids;
++	Overrides *overrides;
++	gint ii, stop;
++	guint since_save = 0;
++	gboolean full;
++
++	summary = camel_folder_get_folder_summary (folder);
++	if (summary == NULL)
++		return;
++
++	/* Taken per pass: the overrides may have changed while a pass ran,
++	 * and the repeated pass must go by the new ones. */
++	overrides = ref_latest_overrides ();
++
++	/* A folder not classified (in this session) with the current
++	 * overrides needs a full pass even when only the newest messages
++	 * were asked for. */
++	full = !quick || GPOINTER_TO_INT (g_object_get_data (G_OBJECT (folder), "dx-category-generation")) != overrides->generation;
++
++	uids = camel_folder_summary_dup_uids (summary);
++	if (uids == NULL) {
++		unref_overrides (overrides);
++		return;
++	}
++
++	/* Camel UIDs sort in arrival order; newest first, so the first
++	 * page of a big folder is right after a moment. */
++	camel_folder_sort_uids (folder, uids);
++	stop = full ? 0 : MAX (0, (gint) uids->len - QUICK_PASS_LIMIT);
++
++	for (ii = (gint) uids->len - 1; ii >= stop; ii--) {
++		CamelMessageInfo *info;
++		const gchar *old_id;
++		EMailCategory old_category, new_category;
++
++		if (g_cancellable_is_cancelled (cd->cancellable))
++			break;
++
++		info = camel_folder_get_message_info (folder, uids->pdata[ii]);
++		if (info == NULL)
++			continue;
++
++		old_id = camel_message_info_get_user_tag (info, CATEGORY_TAG);
++		old_category = e_mail_category_from_string (old_id);
++		new_category = classify_info (info, overrides->map);
++
++		if (g_strcmp0 (old_id, e_mail_category_to_string (new_category)) != 0) {
++			tag_info (info, e_mail_category_to_string (new_category));
++			since_save++;
++
++			if (old_category != new_category) {
++				affected[old_category]++;
++				affected[new_category]++;
++			}
++		}
++
++		g_object_unref (info);
++		(*processed)++;
++
++		if (since_save >= SAVE_EVERY) {
++			camel_folder_summary_touch (summary);
++			camel_folder_summary_save (summary, NULL);
++			since_save = 0;
++		}
++
++		if (!*first_reported && *processed >= FIRST_REPORT_AFTER) {
++			*first_reported = TRUE;
++			report_progress (cd, affected, FALSE);
++			memset (affected, 0, sizeof (guint) * E_MAIL_N_CATEGORIES);
++		}
++	}
++
++	if (since_save > 0) {
++		camel_folder_summary_touch (summary);
++		camel_folder_summary_save (summary, NULL);
++	}
++
++	if (full && !g_cancellable_is_cancelled (cd->cancellable))
++		g_object_set_data (G_OBJECT (folder), "dx-category-generation", GINT_TO_POINTER (overrides->generation));
++
++	g_ptr_array_unref (uids);
++	unref_overrides (overrides);
++}
++
++static gpointer
++classify_thread (gpointer user_data)
++{
++	ClassifyData *cd = user_data;
++	guint affected[E_MAIL_N_CATEGORIES] = { 0, };
++	guint processed = 0;
++	gboolean first_reported = FALSE;
++	guint ii;
++
++	for (ii = 0; ii < cd->folders->len && !g_cancellable_is_cancelled (cd->cancellable); ii++) {
++		CamelFolder *folder = cd->folders->pdata[ii];
++		gboolean quick = cd->quick;
++
++		if (!running_begin (folder))
++			continue;
++
++		do {
++			classify_folder (cd, folder, quick, affected, &processed, &first_reported);
++			/* Asked again meanwhile: mail arrived, so go over the newest. */
++			quick = TRUE;
++		} while (running_again (folder) && !g_cancellable_is_cancelled (cd->cancellable));
++	}
++
++	/* Frees the data once the main thread has seen the last report. */
++	report_progress (cd, affected, TRUE);
++
++	return NULL;
++}
++
++/* Main thread: reads the setting, which a pass started later goes by. */
++static void
++update_latest_overrides (void)
++{
++	Overrides *overrides, *old;
++	GString *all;
++	gchar **strv;
++	guint ii;
++
++	overrides = g_rc_box_new0 (Overrides);
++	overrides->map = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++	all = g_string_new ("");
++	strv = dup_overrides ();
++
++	for (ii = 0; strv && strv[ii]; ii++) {
++		gchar *address = NULL;
++		EMailCategory category;
++
++		if (parse_override (strv[ii], &address, &category)) {
++			g_string_append_printf (all, "%s=%d;", address, (gint) category);
++			g_hash_table_insert (overrides->map, address, GINT_TO_POINTER ((gint) category));
++		}
++	}
++
++	overrides->generation = (gint) (g_str_hash (all->str) & 0x7fffffff) | 1;
++
++	g_string_free (all, TRUE);
++	g_strfreev (strv);
++
++	G_LOCK (latest);
++	old = latest_overrides;
++	latest_overrides = overrides;
++	G_UNLOCK (latest);
++
++	if (old != NULL)
++		unref_overrides (old);
++}
++
++/**
++ * e_mail_categories_classify:
++ * @folder: a #CamelFolder, or a search folder such as the unified inbox
++ * @quick: %TRUE to look at the newest messages only, as after new mail
++ * @cancellable: (nullable): cancels the pass; @progress is not called then
++ * @progress: (nullable): called in the main context
++ * @user_data: data for @progress
++ *
++ * Classifies the messages of @folder (of the folders behind a search folder)
++ * into the four categories, in a worker thread, newest messages first,
++ * and stores the result as a local tag, which the tab expressions test.
++ * A "quick" pass becomes a full one for a folder not classified yet or
++ * since the overrides changed. Call from the main thread.
++ *
++ * @progress gets the number of messages that moved in or out of each
++ * category since the last call, once after the newest messages are done and
++ * once more when finished (with @done set).
++ **/
++void
++e_mail_categories_classify (CamelFolder *folder,
++			    gboolean quick,
++			    GCancellable *cancellable,
++			    EMailCategoriesProgressFunc progress,
++			    gpointer user_data)
++{
++	ClassifyData *cd;
++	GThread *thread;
++
++	g_return_if_fail (CAMEL_IS_FOLDER (folder));
++
++	update_latest_overrides ();
++
++	cd = g_new0 (ClassifyData, 1);
++	cd->quick = quick;
++	cd->cancellable = cancellable ? g_object_ref (cancellable) : g_cancellable_new ();
++	cd->progress = progress;
++	cd->user_data = user_data;
++
++	if (CAMEL_IS_VEE_FOLDER (folder)) {
++		/* The tags belong to the real messages; a search folder shows
++		 * them through its infos. */
++		cd->folders = camel_vee_folder_dup_folders (CAMEL_VEE_FOLDER (folder));
++		if (cd->folders == NULL)
++			cd->folders = g_ptr_array_new_with_free_func (g_object_unref);
++	} else {
++		cd->folders = g_ptr_array_new_with_free_func (g_object_unref);
++		g_ptr_array_add (cd->folders, g_object_ref (folder));
++	}
++
++	thread = g_thread_new ("dx-categories", classify_thread, cd);
++	g_thread_unref (thread);
++}
++
+ /* Asynchronous summary for the tab and bundle counts. */
+ 
+ typedef struct {
+diff --git a/src/mail/e-mail-categories.h b/src/mail/e-mail-categories.h
+index 45da43cea3a8da1749d2d9ced56e382902e2fd06..c7eb9fc5050d79629a0de4948abfa68b22263fe9 100644
+--- a/src/mail/e-mail-categories.h
++++ b/src/mail/e-mail-categories.h
+@@ -30,6 +30,13 @@ typedef struct {
+ 	gchar *senders[E_MAIL_N_CATEGORIES]; /* "GitHub, Vercel, Google Calendar" */
+ } EMailCategoriesSummary;
+ 
++/* Called in the main context while e_mail_categories_classify() works:
++ * @affected has, per category, how many messages moved in or out of it since
++ * the last call. */
++typedef void	(*EMailCategoriesProgressFunc)	(const guint *affected,
++						 gboolean done,
++						 gpointer user_data);
++
+ const gchar *	e_mail_category_get_expression	(EMailCategory category);
+ const gchar *	e_mail_category_to_string	(EMailCategory category);
+ EMailCategory	e_mail_category_from_string	(const gchar *str);
+@@ -44,6 +51,12 @@ void		e_mail_category_set_override	(const gchar *address,
+ 						 EMailCategory category);
+ void		e_mail_category_unset_override	(const gchar *address);
+ 
++void		e_mail_categories_classify	(CamelFolder *folder,
++						 gboolean quick,
++						 GCancellable *cancellable,
++						 EMailCategoriesProgressFunc progress,
++						 gpointer user_data);
++
+ void		e_mail_categories_summarize	(CamelFolder *folder,
+ 						 GCancellable *cancellable,
+ 						 GAsyncReadyCallback callback,
+diff --git a/src/mail/e-mail-list-header.c b/src/mail/e-mail-list-header.c
+index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca005670303 100644
+--- a/src/mail/e-mail-list-header.c
++++ b/src/mail/e-mail-list-header.c
+@@ -34,6 +34,9 @@
+ 
+ #define STATE_KEY_CATEGORY "DxCategory"
+ #define SUMMARY_DELAY_MS 800
++#define CLASSIFY_DELAY_MS 1000
++/* More new messages than this get a full pass, not a look at the newest. */
++#define CLASSIFY_QUICK_MAX 400
+ #define UNREAD_EXPR "(not (system-flag \"Seen\"))"
+ 
+ #define N_BUNDLES 3
+@@ -80,6 +83,13 @@ typedef struct {
+ 	gboolean summary_again; /* another request came in while counting */
+ 	guint summary_timeout_id;
+ 
++	/* Tags every message with its category in the background, which is
++	 * what the tab filters test; see e-mail-categories.c. */
++	GCancellable *classify_cancellable;
++	guint classify_timeout_id;
++	gboolean classify_full_pending;
++	gboolean refresh_odd; /* flips to make a same filter run again */
++
+ 	gulong folder_loaded_id;
+ 	gulong overrides_changed_id;
+ } HeaderData;
+@@ -114,6 +124,12 @@ header_data_free (gpointer data)
+ 	if (hd->summary_timeout_id != 0)
+ 		g_source_remove (hd->summary_timeout_id);
+ 
++	/* Stops the pass and keeps its progress callback away from hd. */
++	g_cancellable_cancel (hd->classify_cancellable);
++	g_clear_object (&hd->classify_cancellable);
++	if (hd->classify_timeout_id != 0)
++		g_source_remove (hd->classify_timeout_id);
++
+ 	header_set_folder (hd, NULL);
+ 
+ 	if (hd->folder_loaded_id != 0)
+@@ -217,11 +233,75 @@ header_apply_filter (HeaderData *hd)
+ 	else if (hd->unread_only)
+ 		expr = g_strdup (UNREAD_EXPR);
+ 
++	/* A trailing blank changes nothing for Camel, but makes the list
++	 * take the same filter again, once more messages are classified. */
++	if (expr != NULL && hd->refresh_odd) {
++		gchar *padded = g_strconcat (expr, " ", NULL);
++
++		g_free (expr);
++		expr = padded;
++	}
++
+ 	message_list_set_extra_filter (MESSAGE_LIST (ml), expr);
+ 
+ 	g_free (expr);
+ }
+ 
++static void header_schedule_summary (HeaderData *hd, guint delay_ms);
++
++static void
++classify_progress_cb (const guint *affected,
++		      gboolean done,
++		      gpointer user_data)
++{
++	HeaderData *hd = user_data;
++
++	/* Messages that moved in or out of the open tab: show them. */
++	if (hd->categorized && affected[hd->category] > 0) {
++		hd->refresh_odd = !hd->refresh_odd;
++		header_apply_filter (hd);
++	}
++
++	if (done)
++		header_schedule_summary (hd, SUMMARY_DELAY_MS);
++}
++
++static void
++header_start_classify (HeaderData *hd,
++		       gboolean quick)
++{
++	if (hd->folder == NULL || !hd->categorized)
++		return;
++
++	e_mail_categories_classify (hd->folder, quick, hd->classify_cancellable,
++		classify_progress_cb, hd);
++}
++
++static gboolean
++classify_timeout_cb (gpointer user_data)
++{
++	HeaderData *hd = user_data;
++	gboolean quick = !hd->classify_full_pending;
++
++	hd->classify_timeout_id = 0;
++	hd->classify_full_pending = FALSE;
++	header_start_classify (hd, quick);
++
++	return G_SOURCE_REMOVE;
++}
++
++/* Debounced: folder changes arrive in bursts while mail syncs. */
++static void
++header_schedule_classify (HeaderData *hd,
++			  gboolean full)
++{
++	if (full)
++		hd->classify_full_pending = TRUE;
++
++	if (hd->classify_timeout_id == 0)
++		hd->classify_timeout_id = e_named_timeout_add (CLASSIFY_DELAY_MS, classify_timeout_cb, hd);
++}
++
+ static void
+ header_update_visibility (HeaderData *hd)
+ {
+@@ -261,8 +341,6 @@ set_count_label (GtkWidget *label,
+ 	g_free (text);
+ }
+ 
+-static void header_schedule_summary (HeaderData *hd, guint delay_ms);
+-
+ static void
+ summary_done_cb (GObject *source_object,
+ 		 GAsyncResult *result,
+@@ -356,7 +434,11 @@ folder_changed_cb (CamelFolder *folder,
+ 		   CamelFolderChangeInfo *changes,
+ 		   gpointer user_data)
+ {
+-	header_schedule_summary (user_data, SUMMARY_DELAY_MS);
++	HeaderData *hd = user_data;
++
++	header_schedule_summary (hd, SUMMARY_DELAY_MS);
++	header_schedule_classify (hd, changes != NULL && changes->uid_added != NULL &&
++		changes->uid_added->len > CLASSIFY_QUICK_MAX);
+ }
+ 
+ static ESourceRegistry *
+@@ -385,6 +467,7 @@ folder_loaded_cb (EMailReader *reader,
+ 	 * "changed" signal, so a rebuild recounts the bundles, debounced. */
+ 	if (hd->folder_set_up && folder == hd->folder) {
+ 		header_schedule_summary (hd, SUMMARY_DELAY_MS);
++		header_schedule_classify (hd, FALSE);
+ 		g_clear_object (&folder);
+ 		return;
+ 	}
+@@ -406,6 +489,8 @@ folder_loaded_cb (EMailReader *reader,
+ 	header_apply_filter (hd);
+ 	header_update_visibility (hd);
+ 	header_schedule_summary (hd, 0);
++	/* Quick: becomes a full pass for a folder not classified yet. */
++	header_start_classify (hd, TRUE);
+ 
+ 	g_clear_object (&folder);
+ }
+@@ -417,7 +502,10 @@ overrides_changed_cb (GSettings *settings,
+ {
+ 	HeaderData *hd = user_data;
+ 
+-	header_apply_filter (hd);
++	/* The tabs test the tags, which the old overrides decided: the
++	 * pass for the changed overrides is a full one, and the list is
++	 * rebuilt from its progress. */
++	header_start_classify (hd, TRUE);
+ 	header_schedule_summary (hd, SUMMARY_DELAY_MS);
+ }
+ 
+@@ -767,6 +855,7 @@ e_mail_list_header_new (EMailReader *reader)
+ 	hd->reader = g_object_ref (reader);
+ 	hd->settings = e_util_ref_settings ("org.gnome.evolution.mail");
+ 	hd->category = E_MAIL_CATEGORY_PRIMARY;
++	hd->classify_cancellable = g_cancellable_new ();
+ 
+ 	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+ 	gtk_widget_set_name (box, "dx-list-header");

@@ -1,0 +1,499 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 12:37:24 -0500
+Subject: [PATCH] mail: reader header layout and empty state
+
+Avatar, sender <address> and one To/Cc line beside the date and star,
+then the subject as the title. With nothing selected the reader shows a
+centred "No message selected" placeholder.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A5 (reader header)
+Patch-Name: mail-reader-header-layout
+---
+ src/mail/e-mail-paned-view.c | 362 +++++++++++++++++++++++------------
+ 1 file changed, 243 insertions(+), 119 deletions(-)
+
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index 9f68c49905f8cd53fabe88146f2f8214f15a560d..ca420236201621ae80141c90743126410023dd76 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -32,7 +32,8 @@ struct _EMailPanedViewPrivate {
+ 	GtkWidget *preview_pane;
+ 	GtkWidget *preview_toolbar_box;
+ 
+-	/* Compact reader header: subject, then sender and date. */
++	/* Compact reader header: avatar, sender and recipients beside
++	 * the date and star, then the subject as the title. */
+ 	GtkWidget *reader_header;
+ 	GtkWidget *reply_bar;
+ 	GtkWidget *reader_subject;
+@@ -41,13 +42,12 @@ struct _EMailPanedViewPrivate {
+ 	GtkWidget *reader_address;
+ 	GtkWidget *reader_date;
+ 	GtkWidget *reader_recipients;
+-	GtkWidget *reader_to_row;
+-	GtkWidget *reader_to_label;
+-	GtkWidget *reader_cc_row;
+-	GtkWidget *reader_cc_label;
+ 	GtkWidget *reader_star;
+ 	gboolean compact_header;
+ 
++	/* Centred placeholder over the preview while nothing is shown. */
++	GtkWidget *reader_empty;
++
+ 	EMailDisplay *display;
+ 	GalViewInstance *view_instance;
+ 
+@@ -242,6 +242,8 @@ mail_paned_view_message_list_built_cb (EMailView *view,
+ 	g_clear_object (&folder);
+ }
+ 
++static void mail_paned_view_update_reader_empty (EMailPanedView *self);
++
+ static void
+ mail_paned_view_message_selected_cb (EMailView *view,
+                                      const gchar *message_uid,
+@@ -254,6 +256,8 @@ mail_paned_view_message_selected_cb (EMailView *view,
+ 	gchar *folder_uri;
+ 	gchar *group_name;
+ 
++	mail_paned_view_update_reader_empty (E_MAIL_PANED_VIEW (view));
++
+ 	folder = message_list_ref_folder (message_list);
+ 
+ 	/* This also gets triggered when selecting a store name on
+@@ -433,33 +437,80 @@ mail_paned_view_size_allocate (GtkWidget *widget,
+ 		self->priv->responsive_idle_id = g_idle_add (mail_paned_view_responsive_idle_cb, self);
+ }
+ 
+-static gchar *
+-mail_paned_view_format_recipients (CamelInternetAddress *addr)
++/* Appends the recipients of @addr to @str. The short form names each
++ * recipient by display name, or "You" for the user's own addresses;
++ * the full form, used for the tooltip, keeps "Name <address>". */
++static void
++mail_paned_view_append_recipients (GString *str,
++				   CamelInternetAddress *addr,
++				   ESourceRegistry *registry,
++				   gboolean full)
+ {
+-	GString *str;
+-	gint i, n;
++	gsize start = str->len;
++	gint ii, n;
+ 
+ 	if (!addr)
+-		return NULL;
++		return;
+ 
+ 	n = camel_address_length (CAMEL_ADDRESS (addr));
+-	if (n <= 0)
+-		return NULL;
+-
+-	str = g_string_new ("");
+-	for (i = 0; i < n; i++) {
++	for (ii = 0; ii < n; ii++) {
+ 		const gchar *name = NULL, *address = NULL;
++		gchar *text = NULL;
+ 
+-		camel_internet_address_get (addr, i, &name, &address);
+-		if (i > 0)
+-			g_string_append (str, ", ");
+-		if (name && *name && address && *address)
+-			g_string_append_printf (str, "%s <%s>", name, address);
+-		else if (name && *name)
+-			g_string_append (str, name);
+-		else if (address && *address)
+-			g_string_append (str, address);
++		if (!camel_internet_address_get (addr, ii, &name, &address))
++			continue;
++
++		if (name && !*name)
++			name = NULL;
++		if (address && !*address)
++			address = NULL;
++
++		if (full && name && address)
++			text = g_strdup_printf ("%s <%s>", name, address);
++		else if (!full && registry && address &&
++			 em_utils_address_is_user (registry, address, FALSE))
++			/* Translators: the user, in the reader header's "To: You" line */
++			text = g_strdup (C_("reader-recipient", "You"));
++		else if (name || address)
++			text = g_strdup (name ? name : address);
++
++		if (text) {
++			if (str->len > start)
++				g_string_append (str, ", ");
++			g_string_append (str, text);
++			g_free (text);
++		}
+ 	}
++}
++
++/* Builds "To: A, B · Cc: C" for the reader header, or NULL when the
++ * message has neither To nor Cc recipients. */
++static gchar *
++mail_paned_view_format_recipients (CamelInternetAddress *to,
++				   CamelInternetAddress *cc,
++				   ESourceRegistry *registry,
++				   gboolean full)
++{
++	GString *str, *part;
++
++	str = g_string_new ("");
++	part = g_string_new ("");
++
++	mail_paned_view_append_recipients (part, to, registry, full);
++	if (part->len > 0)
++		/* Translators: reader header recipients, e.g. "To: You" */
++		g_string_append_printf (str, _("To: %s"), part->str);
++
++	g_string_truncate (part, 0);
++	mail_paned_view_append_recipients (part, cc, registry, full);
++	if (part->len > 0) {
++		if (str->len > 0)
++			g_string_append (str, full ? "\n" : " · ");
++		/* Translators: reader header recipients, e.g. "Cc: James Carter" */
++		g_string_append_printf (str, _("Cc: %s"), part->str);
++	}
++
++	g_string_free (part, TRUE);
+ 
+ 	if (str->len == 0) {
+ 		g_string_free (str, TRUE);
+@@ -469,6 +520,28 @@ mail_paned_view_format_recipients (CamelInternetAddress *addr)
+ 	return g_string_free (str, FALSE);
+ }
+ 
++/* The placeholder shows only while the reader has nothing to show:
++ * no message displayed and none selected (a selected message may still
++ * be loading, with its status text in the preview). */
++static void
++mail_paned_view_update_reader_empty (EMailPanedView *self)
++{
++	EMailPartList *part_list;
++	gboolean empty = TRUE;
++
++	if (!self->priv->reader_empty)
++		return;
++
++	part_list = e_mail_display_get_part_list (self->priv->display);
++	if (part_list && e_mail_part_list_get_message (part_list))
++		empty = FALSE;
++	else if (self->priv->message_list &&
++		 message_list_selected_count (MESSAGE_LIST (self->priv->message_list)) > 0)
++		empty = FALSE;
++
++	gtk_widget_set_visible (self->priv->reader_empty, empty);
++}
++
+ static void
+ mail_paned_view_update_reader_header (EMailPanedView *self)
+ {
+@@ -560,28 +633,23 @@ mail_paned_view_update_reader_header (EMailPanedView *self)
+ 		cc = camel_mime_message_get_recipients (message, "Cc");
+ 
+ 		{
+-			gchar *s = mail_paned_view_format_recipients (to);
+-			if (s) {
+-				gchar *t = g_strdup_printf ("To: %s", s);
+-				gtk_label_set_text (GTK_LABEL (self->priv->reader_to_label), t);
+-				gtk_widget_show (self->priv->reader_to_row);
+-				g_free (t);
+-				g_free (s);
+-			} else {
+-				gtk_widget_hide (self->priv->reader_to_row);
+-			}
+-		}
+-		{
+-			gchar *s = mail_paned_view_format_recipients (cc);
+-			if (s) {
+-				gchar *t = g_strdup_printf ("Cc: %s", s);
+-				gtk_label_set_text (GTK_LABEL (self->priv->reader_cc_label), t);
+-				gtk_widget_show (self->priv->reader_cc_row);
+-				g_free (t);
+-				g_free (s);
+-			} else {
+-				gtk_widget_hide (self->priv->reader_cc_row);
+-			}
++			EMailBackend *backend;
++			ESourceRegistry *registry = NULL;
++			gchar *text, *tooltip;
++
++			backend = e_mail_reader_get_backend (E_MAIL_READER (self));
++			if (backend)
++				registry = e_mail_session_get_registry (e_mail_backend_get_session (backend));
++
++			text = mail_paned_view_format_recipients (to, cc, registry, FALSE);
++			tooltip = mail_paned_view_format_recipients (to, cc, NULL, TRUE);
++
++			gtk_label_set_text (GTK_LABEL (self->priv->reader_recipients), text ? text : "");
++			gtk_widget_set_tooltip_text (self->priv->reader_recipients, tooltip);
++			gtk_widget_set_visible (self->priv->reader_recipients, text != NULL);
++
++			g_free (text);
++			g_free (tooltip);
+ 		}
+ 
+ 		if (part_list) {
+@@ -595,6 +663,12 @@ mail_paned_view_update_reader_header (EMailPanedView *self)
+ 					(flags & CAMEL_MESSAGE_FLAGGED) ?
+ 						"starred-symbolic" : "non-starred-symbolic",
+ 					GTK_ICON_SIZE_BUTTON));
++			if (flags & CAMEL_MESSAGE_FLAGGED)
++				gtk_style_context_add_class (
++					gtk_widget_get_style_context (self->priv->reader_star), "dx-flagged");
++			else
++				gtk_style_context_remove_class (
++					gtk_widget_get_style_context (self->priv->reader_star), "dx-flagged");
+ 		}
+ 
+ 		visible = TRUE;
+@@ -603,6 +677,8 @@ mail_paned_view_update_reader_header (EMailPanedView *self)
+ 	gtk_label_set_text (GTK_LABEL (self->priv->reader_subject),
+ 		subject && *subject ? subject : (message ? _("(No Subject)") : ""));
+ 	gtk_widget_set_visible (self->priv->reader_header, visible);
++
++	mail_paned_view_update_reader_empty (self);
+ }
+ 
+ static void
+@@ -657,107 +733,144 @@ mail_paned_view_reader_star_clicked (GtkWidget *button,
+ }
+ 
+ static GtkWidget *
+-mail_paned_view_create_reader_header (EMailPanedView *self)
++mail_paned_view_new_header_label (const gchar *style_class,
++				  gfloat xalign,
++				  PangoEllipsizeMode ellipsize)
+ {
+-	GtkWidget *box, *row, *label, *to_row, *cc_row, *spacer;
+-
+-	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+-	gtk_widget_set_no_show_all (box, TRUE);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (box), "dx-reader-header");
+-	self->priv->reader_header = box;
++	GtkWidget *label;
+ 
+ 	label = gtk_label_new (NULL);
+ 	g_object_set (label,
+-		"xalign", 0.0,
+-		"wrap", TRUE,
+-		"wrap-mode", PANGO_WRAP_WORD_CHAR,
++		"xalign", xalign,
++		"ellipsize", ellipsize,
+ 		"selectable", TRUE,
+ 		"can-focus", FALSE,
+ 		NULL);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-subject");
+-	gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
++	gtk_style_context_add_class (gtk_widget_get_style_context (label), style_class);
+ 	gtk_widget_show (label);
+-	self->priv->reader_subject = label;
+ 
+-	row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+-	gtk_box_pack_start (GTK_BOX (box), row, FALSE, FALSE, 0);
+-	gtk_widget_show (row);
++	return label;
++}
++
++/* Layout, as in the design:
++ *
++ *   [avatar]  Sender <address>                      Today at 9:41 AM
++ *             To: You · Cc: James Carter                           ☆
++ *   ─────────────────────────────────────────────────────────────────
++ *   Subject as the title
++ */
++static GtkWidget *
++mail_paned_view_create_reader_header (EMailPanedView *self)
++{
++	GtkWidget *box, *head, *info, *row, *meta, *label;
++
++	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
++	gtk_widget_set_no_show_all (box, TRUE);
++	gtk_style_context_add_class (gtk_widget_get_style_context (box), "dx-reader-header");
++	self->priv->reader_header = box;
++
++	head = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
++	gtk_style_context_add_class (gtk_widget_get_style_context (head), "dx-reader-head");
++	gtk_box_pack_start (GTK_BOX (box), head, FALSE, FALSE, 0);
++	gtk_widget_show (head);
+ 
+-	self->priv->reader_avatar = e_avatar_widget_new (40);
+-	gtk_box_pack_start (GTK_BOX (row), self->priv->reader_avatar, FALSE, FALSE, 0);
++	self->priv->reader_avatar = e_avatar_widget_new (44);
++	gtk_widget_set_valign (self->priv->reader_avatar, GTK_ALIGN_START);
++	gtk_box_pack_start (GTK_BOX (head), self->priv->reader_avatar, FALSE, FALSE, 0);
+ 	gtk_widget_show (self->priv->reader_avatar);
+ 
+-	label = gtk_label_new (NULL);
+-	g_object_set (label, "selectable", TRUE, "can-focus", FALSE, NULL);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-sender");
++	/* Sender over recipients, so To/Cc line up under the name. */
++	info = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
++	gtk_widget_set_valign (info, GTK_ALIGN_START);
++	gtk_widget_set_hexpand (info, TRUE);
++	gtk_style_context_add_class (gtk_widget_get_style_context (info), "dx-reader-info");
++	gtk_box_pack_start (GTK_BOX (head), info, TRUE, TRUE, 0);
++	gtk_widget_show (info);
++
++	row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
++	gtk_box_pack_start (GTK_BOX (info), row, FALSE, FALSE, 0);
++	gtk_widget_show (row);
++
++	label = mail_paned_view_new_header_label ("dx-reader-sender", 0.0, PANGO_ELLIPSIZE_NONE);
+ 	gtk_box_pack_start (GTK_BOX (row), label, FALSE, FALSE, 0);
+-	gtk_widget_show (label);
+ 	self->priv->reader_sender = label;
+ 
+-	label = gtk_label_new (NULL);
+-	g_object_set (label, "selectable", TRUE, "can-focus", FALSE, NULL);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-address");
+-	gtk_box_pack_start (GTK_BOX (row), label, FALSE, FALSE, 0);
+-	gtk_widget_show (label);
++	label = mail_paned_view_new_header_label ("dx-reader-address", 0.0, PANGO_ELLIPSIZE_END);
++	gtk_box_pack_start (GTK_BOX (row), label, TRUE, TRUE, 0);
+ 	self->priv->reader_address = label;
+ 
+-	spacer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+-	gtk_widget_set_hexpand (spacer, TRUE);
+-	gtk_box_pack_start (GTK_BOX (row), spacer, TRUE, TRUE, 0);
+-	gtk_widget_show (spacer);
++	label = mail_paned_view_new_header_label ("dx-reader-recipients", 0.0, PANGO_ELLIPSIZE_END);
++	gtk_box_pack_start (GTK_BOX (info), label, FALSE, FALSE, 0);
++	self->priv->reader_recipients = label;
+ 
+-	label = gtk_label_new (NULL);
+-	g_object_set (label, "selectable", TRUE, "can-focus", FALSE, NULL);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-date");
+-	gtk_box_pack_end (GTK_BOX (row), label, FALSE, FALSE, 0);
+-	gtk_widget_show (label);
+-	self->priv->reader_date = label;
++	/* Date at the top right, the star under it. */
++	meta = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
++	gtk_widget_set_valign (meta, GTK_ALIGN_START);
++	gtk_style_context_add_class (gtk_widget_get_style_context (meta), "dx-reader-meta");
++	gtk_box_pack_end (GTK_BOX (head), meta, FALSE, FALSE, 0);
++	gtk_widget_show (meta);
+ 
+-	self->priv->reader_recipients = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+-	gtk_box_pack_start (GTK_BOX (box), self->priv->reader_recipients, FALSE, FALSE, 0);
+-	gtk_widget_show (self->priv->reader_recipients);
+-
+-	to_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
+-	gtk_box_pack_start (GTK_BOX (self->priv->reader_recipients), to_row, FALSE, FALSE, 0);
+-	gtk_widget_show (to_row);
+-	self->priv->reader_to_row = to_row;
+-
+-	label = gtk_label_new (NULL);
+-	g_object_set (label,
+-		"xalign", 0.0,
+-		"ellipsize", PANGO_ELLIPSIZE_END,
+-		"selectable", TRUE,
+-		"can-focus", FALSE,
+-		NULL);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-recipients");
+-	gtk_box_pack_start (GTK_BOX (to_row), label, TRUE, TRUE, 0);
+-	gtk_widget_show (label);
+-	self->priv->reader_to_label = label;
++	label = mail_paned_view_new_header_label ("dx-reader-date", 1.0, PANGO_ELLIPSIZE_NONE);
++	gtk_widget_set_halign (label, GTK_ALIGN_END);
++	gtk_box_pack_start (GTK_BOX (meta), label, FALSE, FALSE, 0);
++	self->priv->reader_date = label;
+ 
+ 	self->priv->reader_star = gtk_button_new_from_icon_name ("non-starred-symbolic", GTK_ICON_SIZE_BUTTON);
+ 	gtk_button_set_relief (GTK_BUTTON (self->priv->reader_star), GTK_RELIEF_NONE);
++	gtk_widget_set_halign (self->priv->reader_star, GTK_ALIGN_END);
++	gtk_widget_set_tooltip_text (self->priv->reader_star, _("Flag or unflag this message"));
+ 	gtk_style_context_add_class (gtk_widget_get_style_context (self->priv->reader_star), "dx-reader-star");
+ 	g_signal_connect (self->priv->reader_star, "clicked",
+ 		G_CALLBACK (mail_paned_view_reader_star_clicked), self);
+-	gtk_box_pack_end (GTK_BOX (to_row), self->priv->reader_star, FALSE, FALSE, 0);
++	gtk_box_pack_start (GTK_BOX (meta), self->priv->reader_star, FALSE, FALSE, 0);
+ 	gtk_widget_show (self->priv->reader_star);
+ 
+-	cc_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
+-	gtk_box_pack_start (GTK_BOX (self->priv->reader_recipients), cc_row, FALSE, FALSE, 0);
+-	gtk_widget_show (cc_row);
+-	self->priv->reader_cc_row = cc_row;
+-
+-	label = gtk_label_new (NULL);
++	/* The subject comes after the header block, as the title. */
++	label = mail_paned_view_new_header_label ("dx-reader-subject", 0.0, PANGO_ELLIPSIZE_NONE);
+ 	g_object_set (label,
+-		"xalign", 0.0,
+-		"ellipsize", PANGO_ELLIPSIZE_END,
+-		"selectable", TRUE,
+-		"can-focus", FALSE,
++		"wrap", TRUE,
++		"wrap-mode", PANGO_WRAP_WORD_CHAR,
+ 		NULL);
+-	gtk_style_context_add_class (gtk_widget_get_style_context (label), "dx-reader-recipients");
+-	gtk_box_pack_start (GTK_BOX (cc_row), label, TRUE, TRUE, 0);
+-	gtk_widget_show (label);
+-	self->priv->reader_cc_label = label;
++	gtk_box_pack_start (GTK_BOX (box), label, FALSE, FALSE, 0);
++	self->priv->reader_subject = label;
++
++	return box;
++}
++
++/* "No message selected", centred over the empty preview. */
++static GtkWidget *
++mail_paned_view_create_reader_empty (EMailPanedView *self)
++{
++	GtkWidget *box, *widget;
++
++	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++	gtk_widget_set_halign (box, GTK_ALIGN_CENTER);
++	gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
++	gtk_widget_set_no_show_all (box, TRUE);
++	gtk_widget_set_name (box, "dx-reader-empty");
++	gtk_style_context_add_class (gtk_widget_get_style_context (box), "dx-reader-empty");
++
++	widget = gtk_image_new_from_icon_name ("mail-read-symbolic", GTK_ICON_SIZE_DIALOG);
++	gtk_image_set_pixel_size (GTK_IMAGE (widget), 48);
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-reader-empty-icon");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++	gtk_widget_show (widget);
++
++	widget = gtk_label_new (_("No message selected"));
++	gtk_label_set_justify (GTK_LABEL (widget), GTK_JUSTIFY_CENTER);
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-reader-empty-title");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++	gtk_widget_show (widget);
++
++	widget = gtk_label_new (_("Choose a message to read it here."));
++	gtk_label_set_justify (GTK_LABEL (widget), GTK_JUSTIFY_CENTER);
++	gtk_label_set_line_wrap (GTK_LABEL (widget), TRUE);
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dx-reader-empty-subtitle");
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), "dim-label");
++	gtk_box_pack_start (GTK_BOX (box), widget, FALSE, FALSE, 0);
++	gtk_widget_show (widget);
++
++	self->priv->reader_empty = box;
+ 
+ 	return box;
+ }
+@@ -1340,7 +1453,18 @@ mail_paned_view_constructed (GObject *object)
+ 	mail_paned_view_compact_header_changed_cb (settings, "reader-compact-header", self);
+ 	g_object_unref (settings);
+ 
+-	gtk_box_pack_start (GTK_BOX (container), widget, TRUE, TRUE, 0);
++	{
++		/* The empty-state placeholder floats over the preview, so
++		 * the web view stays in place and keeps its focus and
++		 * search behaviour; clicks pass through to it. */
++		GtkWidget *overlay = gtk_overlay_new ();
++
++		gtk_container_add (GTK_CONTAINER (overlay), widget);
++		gtk_overlay_add_overlay (GTK_OVERLAY (overlay), mail_paned_view_create_reader_empty (self));
++		gtk_overlay_set_overlay_pass_through (GTK_OVERLAY (overlay), self->priv->reader_empty, TRUE);
++		gtk_box_pack_start (GTK_BOX (container), overlay, TRUE, TRUE, 0);
++		gtk_widget_show (overlay);
++	}
+ 	/* Reply ▾ under the message; it shows itself while a message is displayed. */
+ 	self->priv->reply_bar = e_mail_reply_bar_new (E_MAIL_READER (self));
+ 	gtk_box_pack_start (GTK_BOX (container), self->priv->reply_bar, FALSE, FALSE, 0);

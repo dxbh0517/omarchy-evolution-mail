@@ -4,7 +4,50 @@
 # and plays its own sound, so the stock mail-notification plugin's popup and
 # sound would be duplicates. Users can still turn them back on in
 # Edit → Plugins → Mail Notification; this only changes the defaults.
+#
+# Vertical View (layout=1) puts the preview beside the message list so the
+# three-line Apple Mail rows from patch 0006 take effect. Upstream defaults
+# global-view-setting to true, which keeps every folder on the shared classic
+# column view and never loads the vertical "Wide View" that holds those rows.
 
 [org.gnome.evolution.plugin.mail-notification]
 notify-status-enabled=false
 notify-sound-enabled=false
+
+[org.gnome.evolution.mail]
+layout=1
+global-view-setting=false
+# Compose in HTML, as modern mail apps do. With the stock plain-text
+# default, every reply to an HTML email opened with the quoted HTML and was
+# then converted, asking "change the composer format?" each time.
+composer-mode='html'
+show-sender-photo=true
+# Pane split: values from 1000000 up are a proportion (value - 1000000) / 1e6
+# of the reader's share, so 1640000 leaves the list about a third of the
+# width beside the preview, as in the mockups.
+hpaned-size=1640000
+# My Day takes about a sixth of the content width (same proportion encoding).
+to-do-bar-width=1165000
+# "+ Add Reminder" creates a task without a due date; list those in My Day.
+to-do-bar-show-no-duedate-tasks=true
+message-list-three-line=true
+# The hybrid layout has no My Day column by default; View → My Day (or
+# Settings) turns it back on.
+show-to-do-bar=false
+to-do-bar-my-day=true
+
+[org.gnome.evolution.shell]
+# The header bar already carries New, Send/Receive, Reply and Forward; the
+# second icon toolbar row repeats them (View → Toolbar brings it back).
+toolbar-visible=false
+# No title bar: the mockups have none (Omarchy windows carry no decorations).
+# New mail is the sidebar's + button; refresh, sort and filter sit above the
+# list; Reply is under the message. Needs a restart to apply.
+use-header-bar=false
+menubar-visible=false
+# No status bar and no Memos button: the mockups show neither. Background
+# activity still reports in the bar panel and through notifications.
+statusbar-visible=false
+buttons-hide=['memos']
+buttons-rail=true
+buttons-style='icons'

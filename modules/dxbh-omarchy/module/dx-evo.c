@@ -8,6 +8,8 @@
 #include <mail/e-mail-reader.h>
 #include <mail/e-mail-remote-content.h>
 #include <mail/mail-send-recv.h>
+#include <shell/e-shell-content.h>
+#include <shell/e-shell-view.h>
 
 #include "dx-bridge.h"
 #include "dx-domain.h"
@@ -479,7 +481,8 @@ inject_thread (GTask *task,
 	d->message_id = g_strdup (camel_mime_message_get_message_id (message));
 	d->date = (gint64) camel_mime_message_get_date (message, NULL);
 	d->folder_uri = e_mail_folder_uri_build (store, DX_DEBUG_FOLDER);
-	d->unread = camel_folder_get_unread_message_count (folder);
+	d->unread = (gint) camel_folder_summary_get_unread_count (
+		camel_folder_get_folder_summary (folder));
 	d->store_uid = g_strdup (camel_service_get_uid (CAMEL_SERVICE (store)));
 	d->store_name = camel_service_dup_display_name (CAMEL_SERVICE (store));
 
@@ -721,6 +724,10 @@ dx_omarchy_window_added (DxOmarchy *self,
 
 	g_return_if_fail (self != NULL);
 
+	/* Belt-and-suspenders if extension constructed before registration. */
+	if (!self->started)
+		shell_startup_cb (G_APPLICATION (self->shell), self);
+
 	dx_theme_track_window (self->theme, GTK_WIDGET (window));
 
 	prefs = e_shell_get_preferences_window (self->shell);
@@ -789,10 +796,10 @@ dx_omarchy_new (EShell *shell)
 
 	g_object_set_data (G_OBJECT (shell), DX_QDATA, self);
 
-	/* Loaded into an already-registered primary (unusual): start now. */
+	/* Modules often load after GApplication::startup has already fired.
+	 * If we are the primary instance, start now (windows may still be empty). */
 	if (g_application_get_is_registered (G_APPLICATION (shell)) &&
-	    !g_application_get_is_remote (G_APPLICATION (shell)) &&
-	    gtk_application_get_windows (GTK_APPLICATION (shell)))
+	    !g_application_get_is_remote (G_APPLICATION (shell)))
 		shell_startup_cb (G_APPLICATION (shell), self);
 
 	return self;

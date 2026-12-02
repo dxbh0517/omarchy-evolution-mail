@@ -166,6 +166,7 @@ label selection {
 
 treeview.view {
   -GtkTreeView-horizontal-separator: 8;
+  -GtkTreeView-vertical-separator: 4;
   -GtkTreeView-grid-line-width: 0;
   border-color: @dx_separator;
 }
@@ -193,7 +194,29 @@ treeview.view header button {
   font-weight: 500;
 }
 
+/* Apple Mail vertical list: no From/Subject/Date column strip. */
+.dx-message-list treeview.view header,
+.dx-message-list treeview.view header button {
+  min-height: 0;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  background-color: transparent;
+}
+
 /* ---------- Apple-style three panes ---------- */
+
+/* Monochrome outline icons, as in the mockups: GTK looks up the -symbolic
+ * variant of each icon name (falling back to the regular icon when a theme
+ * has none) and tints it with the text colour. */
+headerbar,
+toolbar,
+.dx-rail,
+.dx-sidebar treeview.view,
+.dx-reader,
+.dx-myday {
+  -gtk-icon-style: symbolic;
+}
 
 /* Icon rail: Mail, Calendar, Contacts, Tasks switcher (patch 0005). */
 .dx-rail {
@@ -225,9 +248,16 @@ treeview.view header button {
   color: @dx_text;
 }
 
+/* Account folders on the Mailboxes rows' 32px rhythm. */
+.dx-sidebar treeview.view {
+  -GtkTreeView-vertical-separator: 11;
+}
+
+/* Rounded selection, like the Mailboxes rows above (the tree is inset 10px in code). */
 .dx-sidebar treeview.view:selected {
   background-color: @dx_selected_bg;
   color: @dx_selected_fg;
+  border-radius: 8px;
 }
 
 .dx-sidebar treeview.view:selected:focus {
@@ -247,11 +277,104 @@ treeview.view header button {
   font-feature-settings: "tnum";
 }
 
+/* Unread count pill. The renderer adds the class to the tree view's own
+ * node, so the selector needs treeview.view to beat the sidebar rules. */
+.dx-sidebar treeview.view.dx-sidebar-count {
+  background-color: alpha(@dx_accent, 0.22);
+  color: @dx_text;
+  border-radius: 9px;
+}
+
+.dx-sidebar treeview.view.dx-sidebar-count:selected {
+  background-color: alpha(@dx_selected_fg, 0.2);
+  color: @dx_selected_fg;
+}
+
+/* Sidebar header: "Mail" with a + (new message) button. */
+.dx-sidebar-header {
+  padding: 6px 8px 6px 12px;
+}
+
+.dx-sidebar-header label {
+  color: @dx_text;
+  font-weight: 600;
+  font-size: 1.15em;
+}
+
+#dx-sidebar-new {
+  padding: 2px;
+  min-width: 0;
+  min-height: 0;
+  color: @dx_text_secondary;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+
+#dx-sidebar-new:hover {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+/* Account storage footer (shown when the server reports a quota). */
+.dx-sidebar-footer {
+  padding: 10px 16px 12px 16px;
+  border-top: 1px solid @dx_separator;
+}
+
+.dx-sidebar-footer-account {
+  color: @dx_text;
+}
+
+.dx-sidebar-footer-usage {
+  color: @dx_text_secondary;
+  font-size: 0.9em;
+}
+
+.dx-sidebar-footer levelbar trough {
+  padding: 0;
+  border: none;
+  min-height: 4px;
+}
+
+.dx-sidebar-footer levelbar block {
+  border: none;
+  border-radius: 2px;
+  min-height: 4px;
+}
+
+.dx-sidebar-footer levelbar block.filled {
+  background-color: @dx_accent;
+}
+
+/* Filling up (85-95%): a soft warning; nearly full (over 95%): full amber. */
+.dx-sidebar-footer levelbar block.filled.dx-quota-warn {
+  background-color: alpha(@dx_warning, 0.7);
+}
+
+.dx-sidebar-footer levelbar block.filled.dx-quota-full {
+  background-color: @dx_warning;
+}
+
+.dx-sidebar-footer levelbar block.empty {
+  background-color: @dx_separator;
+}
+
 /* Message list: three-line rows with unread margin (patch 0006). */
 .dx-message-list,
 .dx-message-list treeview.view {
   background-color: @dx_view_bg;
   color: @dx_text;
+}
+
+/* Flat rows, no zebra striping: the mockups separate rows with spacing and
+ * the selection fill alone. ETree reads this GTK style property while it is
+ * constructed, before the dx-message-list class is added, so match the node. */
+MessageList {
+  -ETree-alternating-row-colors: false;
+  /* Tighter lines inside a row; the row's own padding gives the air. */
+  -ETree-vertical-spacing: 2;
 }
 
 .dx-message-list .dx-row-secondary {
@@ -279,17 +402,134 @@ treeview.view header button {
 .dx-reader-header {
   background-color: @dx_view_bg;
   color: @dx_text;
+  /* Left/right is also the message body inset (read by the reader). */
+  padding: 26px 44px 0 44px;
+}
+
+/* Avatar · sender <address> / To · Cc  ·  date + star; then the subject. */
+.dx-reader-header .dx-reader-head {
+  padding-bottom: 16px;
   border-bottom: 1px solid @dx_separator;
-  padding: 12px 16px;
+}
+
+.dx-reader-header .dx-reader-sender {
+  font-weight: 600;
+  font-size: 1.07em;
+}
+
+.dx-reader-header .dx-reader-meta,
+.dx-reader-header .dx-reader-address,
+.dx-reader-header .dx-reader-date,
+.dx-reader-header .dx-reader-recipients {
+  color: @dx_text_secondary;
+  font-size: 1em;
 }
 
 .dx-reader-header .dx-reader-subject {
+  font-size: 1.85em;
   font-weight: 700;
-  font-size: 1.25em;
+  letter-spacing: -0.02em;
+  margin: 20px 0 26px 0;
 }
 
-.dx-reader-header .dx-reader-meta {
+.dx-reader-header .dx-reader-star {
   color: @dx_text_secondary;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  padding: 2px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dx-reader-header .dx-reader-star.dx-flagged {
+  color: @dx_flag;
+}
+
+/* "Load images ▾" under the date, shown while remote images are blocked. */
+.dx-reader-header .dx-reader-load-images-box {
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.dx-reader-header button.dx-reader-load-images,
+.dx-reader-header button.dx-reader-load-images-menu {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  min-height: 0;
+  color: @dx_text_secondary;
+  font-size: 0.92em;
+}
+
+.dx-reader-header button.dx-reader-load-images {
+  padding: 2px 8px;
+  border-radius: 6px 0 0 6px;
+}
+
+.dx-reader-header button.dx-reader-load-images-menu {
+  padding: 2px 4px;
+  border-radius: 0 6px 6px 0;
+}
+
+.dx-reader-header button.dx-reader-load-images image {
+  color: @dx_accent;
+}
+
+.dx-reader-header button.dx-reader-load-images:hover,
+.dx-reader-header button.dx-reader-load-images-menu:hover {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+/* No message selected: calm centred placeholder. */
+.dx-reader-empty {
+  padding: 24px;
+}
+
+.dx-reader-empty .dx-reader-empty-icon {
+  color: @dx_text_secondary;
+  opacity: 0.7;
+  margin-bottom: 6px;
+}
+
+.dx-reader-empty .dx-reader-empty-title {
+  color: @dx_text;
+  font-size: 1.07em;
+  font-weight: 600;
+}
+
+.dx-reader-empty .dx-reader-empty-subtitle {
+  color: @dx_text_secondary;
+  font-size: 0.92em;
+}
+
+.dx-list-header .dx-list-tools button {
+  color: @dx_text_secondary;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  padding: 2px 6px;
+  /* Refresh, sort and unread-only show while the header is in play; a
+   * pressed toggle (unread only) stays visible. */
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.dx-list-header:hover .dx-list-tools button,
+.dx-list-header .dx-list-tools button:focus,
+.dx-list-header .dx-list-tools button:checked {
+  opacity: 1;
+}
+
+.dx-list-header .dx-list-tools button:hover,
+.dx-list-header .dx-list-tools button:checked {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
 }
 
 /* "Always load from <domain>" bar (patch 0008). */
@@ -305,6 +545,8 @@ treeview.view header button {
   background-color: @dx_sidebar_bg;
   color: @dx_text;
   border-left: 1px solid @dx_separator;
+  /* One 16px inset for every part of the panel. */
+  padding: 8px 16px;
 }
 
 .dx-myday .dx-myday-title {
@@ -314,6 +556,850 @@ treeview.view header button {
 .dx-myday .dx-myday-time {
   color: @dx_text_secondary;
   font-feature-settings: "tnum";
+}
+
+.dx-myday list,
+.dx-myday list row,
+.dx-myday .view {
+  background-color: transparent;
+  border: none;
+}
+
+.dx-myday list row {
+  background-color: @dx_view_bg;
+  border: 1px solid @dx_separator;
+  border-radius: 8px;
+  margin: 0 0 6px 0;
+  padding: 6px 8px;
+}
+
+.dx-myday list row:selected {
+  background-color: @dx_selected_bg;
+  color: @dx_selected_fg;
+  border-color: @dx_accent;
+}
+
+/* Toolbars / search: quieter chrome like the mockup. */
+toolbar,
+.primary-toolbar,
+.search-bar {
+  background-color: @dx_window_bg;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  padding: 4px 8px;
+}
+
+.search-bar entry,
+toolbar entry {
+  border-radius: 999px;
+  background-color: @dx_raised_bg;
+  min-height: 28px;
+}
+
+/* Status bar activity: quiet icons (no green check or red cancel dot);
+ * the cancel button turns red only on hover. */
+statusbar image,
+.status-bar image,
+.taskbar image {
+  color: @dx_text_secondary;
+  -gtk-icon-palette: success @dx_text_secondary, warning @dx_text_secondary, error @dx_text_secondary;
+}
+
+statusbar button:hover image,
+.taskbar button:hover image {
+  -gtk-icon-palette: error @dx_danger;
+}
+
+/* Status bar: thin, no Adwaita strip. */
+statusbar,
+.status-bar {
+  background-color: @dx_window_bg;
+  color: @dx_text_secondary;
+  border-top: 1px solid @dx_separator;
+  min-height: 22px;
+  padding: 2px 8px;
+}
+
+/* Action bar under the list: flatten into the view. */
+actionbar,
+.bottom-bar {
+  background-color: @dx_view_bg;
+  border-top: 1px solid @dx_separator;
+  box-shadow: none;
+}
+
+/* My Day: CALENDAR and REMINDERS, round task checkboxes, "+ Add Reminder". */
+.dx-myday treeview.dx-myday-list radio {
+  min-width: 16px;
+  min-height: 16px;
+  margin-right: 6px;
+  border-radius: 999px;
+  border: 1px solid @dx_border;
+  background-color: transparent;
+  background-image: none;
+  color: transparent;
+  -gtk-icon-source: none;
+}
+
+.dx-myday treeview.dx-myday-list radio:hover {
+  border-color: @dx_accent;
+}
+
+.dx-myday treeview.dx-myday-list radio:checked {
+  background-color: @dx_accent;
+  border-color: @dx_accent;
+  color: @dx_on_accent;
+  -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+}
+
+.dx-myday treeview.dx-myday-list:selected {
+  background-color: @dx_selected_bg;
+  color: @dx_selected_fg;
+}
+
+.dx-myday .dx-myday-add {
+  /* Actions use the accent; @dx_link is for links in messages. */
+  color: @dx_accent;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  padding: 4px 8px;
+  margin-top: 4px;
+  margin-left: -8px;
+}
+
+.dx-myday .dx-myday-add image {
+  color: @dx_accent;
+}
+
+.dx-myday .dx-myday-add:hover {
+  background-color: @dx_hover_bg;
+}
+
+/* Rail extras: Search toggle and Settings pinned at the bottom. The class is
+ * on the toolbutton; :checked is on its inner button. */
+.dx-rail .dx-rail-search button:checked {
+  background-color: @dx_selected_bg;
+  color: @dx_accent;
+}
+
+.dx-rail .dx-rail-settings button {
+  color: @dx_text_secondary;
+}
+
+.dx-rail .dx-rail-settings button:hover {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+/* Search row, shown only on demand. */
+.dx-searchbar {
+  background-color: @dx_view_bg;
+  border-bottom: 1px solid @dx_separator;
+  padding: 6px 12px;
+}
+
+/* Reader toolbar: Reply · Reply All · Label · Move · Trash · Mark · ⋮ */
+toolbar.dx-reader-toolbar,
+#dx-reader-toolbar {
+  background-color: @dx_view_bg;
+  border-bottom: 1px solid @dx_separator;
+  padding: 4px 12px;
+  min-height: 40px;
+}
+
+.dx-reader-toolbar toolbutton > button,
+.dx-reader-toolbar button.dx-reader-toolbar-button {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin: 0 2px;
+  color: @dx_text_secondary;
+}
+
+.dx-reader-toolbar toolbutton > button:hover,
+.dx-reader-toolbar button.dx-reader-toolbar-button:hover,
+.dx-reader-toolbar button.dx-reader-toolbar-button:checked {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+.dx-reader-toolbar toolbutton > button:disabled,
+.dx-reader-toolbar button.dx-reader-toolbar-button:disabled {
+  color: alpha(@dx_text_secondary, 0.6);
+}
+
+.dx-reader-toolbar toolbutton > button label,
+.dx-reader-toolbar button.dx-reader-toolbar-button label {
+  color: inherit;
+  padding-left: 2px;
+}
+
+.dx-reader-toolbar image {
+  color: inherit;
+  -gtk-icon-style: symbolic;
+}
+
+/* Sidebar FAVORITES / OTHER lists around the folder tree. */
+.dx-sidebar viewport,
+.dx-sidebar list.dx-sidebar-list {
+  background-color: @dx_sidebar_bg;
+  -gtk-icon-style: symbolic;
+}
+
+.dx-sidebar list.dx-sidebar-list row {
+  padding: 5px 10px 5px 12px;
+  margin: 0 6px;
+  border-radius: 6px;
+  color: @dx_text;
+}
+
+.dx-sidebar list.dx-sidebar-list row image {
+  color: @dx_text_secondary;
+}
+
+.dx-sidebar list.dx-sidebar-list row:hover {
+  background-color: @dx_hover_bg;
+}
+
+.dx-sidebar list.dx-sidebar-list row:selected {
+  background-color: @dx_selected_bg;
+  color: @dx_selected_fg;
+}
+
+.dx-sidebar list.dx-sidebar-list row:selected:focus {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+}
+
+.dx-sidebar list.dx-sidebar-list row:selected image {
+  color: inherit;
+}
+
+.dx-sidebar-list .dx-sidebar-count {
+  background-color: alpha(@dx_accent, 0.22);
+  color: @dx_text;
+  border-radius: 9px;
+  padding: 0 7px;
+  min-width: 8px;
+  font-size: 0.85em;
+  font-feature-settings: "tnum";
+}
+
+/* The favorite row shows the selection; do not highlight the tree row too. */
+.dx-sidebar treeview.view.dx-favorite-selected:selected,
+.dx-sidebar treeview.view.dx-favorite-selected:selected:focus {
+  background-color: transparent;
+  color: @dx_text;
+}
+
+.dx-sidebar treeview.view.dx-favorite-selected.dx-sidebar-count:selected {
+  background-color: alpha(@dx_accent, 0.22);
+  color: @dx_text;
+}
+
+/* "›" folds the side bar into the rail. */
+button.dx-sidebar-collapse {
+  padding: 2px;
+  min-width: 0;
+  min-height: 0;
+  color: @dx_text_secondary;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+
+button.dx-sidebar-collapse:hover {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+/* Snooze: Pick Date & Time dialog. */
+#dx-snooze-dialog,
+#dx-snooze-dialog calendar {
+  background-color: @dx_raised_bg;
+  color: @dx_text;
+}
+
+#dx-snooze-dialog calendar {
+  border: 1px solid @dx_border;
+  border-radius: 8px;
+}
+
+#dx-snooze-dialog calendar:selected {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+  border-radius: 6px;
+}
+
+#dx-snooze-dialog calendar.header {
+  color: @dx_text_secondary;
+}
+
+/* My Day header ("My Day ▾" ... "⋮") and the Focus and Quote cards. */
+.dx-myday .dx-myday-header {
+  min-height: 36px;
+}
+
+.dx-myday .dx-myday-header-button {
+  padding: 4px 6px;
+  margin-left: -6px;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: @dx_text;
+}
+
+.dx-myday .dx-myday-header-button:hover {
+  background-color: @dx_hover_bg;
+}
+
+.dx-myday .dx-myday-header .dx-myday-title {
+  font-size: 1.15em;
+  font-weight: 600;
+}
+
+.dx-myday .dx-myday-card {
+  padding: 12px 0;
+  border-top: 1px solid @dx_separator;
+}
+
+.dx-myday .dx-myday-section {
+  color: @dx_text_secondary;
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+.dx-myday .dx-myday-focus scale trough {
+  min-height: 4px;
+  border: none;
+  border-radius: 999px;
+  background-color: @dx_separator;
+}
+
+.dx-myday .dx-myday-focus scale highlight {
+  border: none;
+  border-radius: 999px;
+  background-color: @dx_accent;
+}
+
+.dx-myday .dx-myday-focus scale slider {
+  min-width: 14px;
+  min-height: 14px;
+  margin: -6px;
+  border: none;
+  border-radius: 999px;
+  background-color: @dx_text;
+  background-image: none;
+  box-shadow: none;
+}
+
+.dx-myday .dx-myday-focus scale:disabled highlight {
+  background-color: @dx_text_secondary;
+}
+
+.dx-myday .dx-myday-focus-time {
+  color: @dx_text_secondary;
+  font-feature-settings: "tnum";
+}
+
+.dx-myday .dx-myday-focus-button {
+  color: @dx_accent;
+  padding: 2px 6px;
+  /* Text on the panel's inset, not the button's edge. */
+  margin-left: -6px;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+
+.dx-myday .dx-myday-focus-button:hover {
+  background-color: @dx_hover_bg;
+}
+
+.dx-myday .dx-myday-focus-button:disabled {
+  color: @dx_text_secondary;
+}
+
+.dx-myday .dx-myday-quote-mark {
+  font-size: 2em;
+  font-weight: 700;
+  color: @dx_text_secondary;
+  margin-top: -6px;
+}
+
+.dx-myday .dx-myday-quote-text {
+  font-size: 1.05em;
+  color: @dx_text;
+}
+
+.dx-myday .dx-myday-quote-author {
+  color: @dx_text_secondary;
+}
+
+/* Unified top bar (hybrid layout). */
+.dx-topbar {
+  background-color: @dx_view_bg;
+  border-bottom: 1px solid @dx_separator;
+  min-height: 56px;
+}
+
+.dx-topbar-brand-button {
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: @dx_text;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+
+.dx-topbar-brand-button:hover {
+  background-color: @dx_hover_bg;
+}
+
+.dx-topbar-brand-label {
+  font-size: 1.15em;
+  font-weight: 700;
+}
+
+.dx-topbar-brand-icon {
+  color: @dx_accent;
+}
+
+.dx-topbar-brand-arrow {
+  color: @dx_text_secondary;
+  /* The view switcher's chevron shows when the button is in play. */
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.dx-topbar-brand-button:hover .dx-topbar-brand-arrow,
+.dx-topbar-brand-button:focus .dx-topbar-brand-arrow,
+.dx-topbar-brand-button:checked .dx-topbar-brand-arrow {
+  opacity: 1;
+}
+
+.dx-topbar-titles {
+  min-width: 200px;
+}
+
+.dx-topbar-title {
+  font-size: 1.15em;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: @dx_text;
+}
+
+.dx-topbar-subtitle {
+  font-size: 0.85em;
+  color: @dx_text_secondary;
+  font-feature-settings: "tnum";
+}
+
+.dx-topbar-actions button.dx-topbar-button,
+.dx-topbar button.dx-topbar-more {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 9px;
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  color: @dx_text_secondary;
+  -gtk-icon-style: symbolic;
+}
+
+.dx-topbar-actions button.dx-topbar-button:hover,
+.dx-topbar button.dx-topbar-more:hover {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+.dx-topbar-actions button.dx-topbar-button:disabled {
+  color: alpha(@dx_text_secondary, 0.45);
+}
+
+.dx-topbar-separator {
+  background-color: @dx_separator;
+  min-width: 1px;
+}
+
+.dx-topbar-search {
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 10px;
+  background-color: @dx_raised_bg;
+}
+
+.dx-topbar-search:hover {
+  background-color: @dx_hover_bg;
+}
+
+.dx-topbar-search .dx-searchbar {
+  background-color: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+}
+
+.dx-topbar-search entry {
+  background: none;
+  border: none;
+  box-shadow: none;
+  min-height: 34px;
+  padding: 0 4px;
+  margin: 0;
+  color: @dx_text;
+}
+
+.dx-topbar-search entry image {
+  color: @dx_text_secondary;
+}
+
+.dx-topbar-search entry image.right:hover {
+  color: @dx_text;
+}
+
+.dx-topbar-search entry.dx-search-active image.left {
+  color: @dx_accent;
+}
+
+.dx-topbar-kbd {
+  font-size: 0.8em;
+  font-weight: 600;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: @dx_text_secondary;
+  /* A key chip that reads on the search pill in light and dark. */
+  background-color: transparent;
+  border: 1px solid alpha(@dx_text, 0.22);
+}
+
+.dx-topbar button.dx-topbar-new {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: none;
+  box-shadow: none;
+  background-image: none;
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+  font-weight: 600;
+}
+
+.dx-topbar button.dx-topbar-new label,
+.dx-topbar button.dx-topbar-new image {
+  color: @dx_on_accent;
+}
+
+.dx-topbar button.dx-topbar-new:disabled {
+  background-color: @dx_hover_bg;
+}
+
+.dx-topbar button.dx-topbar-new:disabled label,
+.dx-topbar button.dx-topbar-new:disabled image {
+  color: @dx_text_secondary;
+}
+
+/* Message list column header: category tabs, then the section row
+ * ("People" on Primary) with refresh, sort and the unread filter. */
+.dx-list-header {
+  background-color: @dx_view_bg;
+  color: @dx_text;
+  padding: 0;
+}
+
+.dx-category-tabs {
+  margin: 12px;
+  padding: 3px;
+  border-radius: 11px;
+  /* A recessed track, so the raised pill reads in light and dark. */
+  background-color: shade(@dx_view_bg, 0.9);
+}
+
+.dx-category-tabs .dx-category-tab {
+  min-height: 30px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: @dx_text_secondary;
+  font-size: 0.9em;
+}
+
+.dx-category-tabs .dx-category-tab:hover {
+  color: @dx_text;
+}
+
+.dx-category-tabs .dx-category-tab:checked {
+  background-color: @dx_raised_bg;
+  color: @dx_text;
+  /* Raised: a soft drop plus a faint top highlight. */
+  box-shadow: 0 1px 2px @dx_shadow, inset 0 1px alpha(@dx_text, 0.07);
+}
+
+.dx-category-count {
+  font-size: 0.75em;
+  /* A circle for one digit, a pill for more. */
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: alpha(@dx_accent, 0.3);
+  color: @dx_accent;
+}
+
+/* Only the selected tab's count is in the accent. */
+.dx-category-tabs .dx-category-tab:checked .dx-category-count {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+}
+
+.dx-list-header .dx-list-tools {
+  padding: 0 12px 4px 18px;
+  min-height: 28px;
+  border-bottom: 1px solid transparent;
+}
+
+/* Set while the list is scrolled down: rows scroll under this line. */
+.dx-list-header .dx-list-tools.dx-scrolled {
+  border-bottom-color: @dx_separator;
+}
+
+.dx-list-section {
+  font-size: 0.85em;
+  font-weight: 600;
+  color: @dx_text_secondary;
+  padding: 8px 0 6px 0;
+}
+
+/* Scroll edges of the message list: a hairline and a short inset shade at
+ * the top or bottom while rows are hidden past it (GTK draws undershoot only
+ * then), so rows read as scrolling under the section label and Bundles. */
+scrolledwindow.dx-message-list undershoot.top {
+  border-top: 1px solid @dx_separator;
+  box-shadow: inset 0 10px 10px -10px @dx_shadow;
+}
+
+scrolledwindow.dx-message-list undershoot.bottom {
+  box-shadow: inset 0 -12px 12px -12px @dx_shadow;
+}
+
+.dx-bundles {
+  background-color: @dx_view_bg;
+  border-top: 1px solid @dx_separator;
+}
+
+.dx-bundles > .dx-list-section {
+  padding: 8px 18px 6px 18px;
+}
+
+.dx-bundles list {
+  background-color: transparent;
+}
+
+.dx-bundle-row {
+  padding: 11px 16px;
+  border-top: 1px solid @dx_separator;
+  color: @dx_text;
+}
+
+.dx-bundle-row:hover {
+  /* The same quiet half-step as message rows. */
+  background-color: mix(@dx_view_bg, @dx_hover_bg, 0.5);
+}
+
+.dx-bundle-row .dx-bundle-icon {
+  color: @dx_accent;
+}
+
+.dx-bundle-row .dx-bundle-name {
+  font-weight: 700;
+}
+
+.dx-bundle-count {
+  font-size: 0.8em;
+  padding: 1px 8px;
+  border-radius: 999px;
+  /* Same count badge as the Primary tab's. */
+  background-color: alpha(@dx_accent, 0.22);
+  color: @dx_accent;
+}
+
+.dx-bundle-row .dx-bundle-senders,
+.dx-bundle-row .dx-bundle-chevron {
+  color: @dx_text_secondary;
+  -gtk-icon-transform: scale(0.85);
+}
+
+/* Quick reply under the message: [▾] Reply to Sarah… [chips] (send). */
+.dx-quick-reply {
+  background-color: @dx_view_bg;
+  padding: 12px 44px 20px 44px;
+  /* The message scrolls under the reply bar: a hairline, not a shadow,
+   * which would stain a white HTML card grey. */
+  border-top: 1px solid @dx_separator;
+}
+
+.dx-quick-reply-field {
+  background-color: @dx_raised_bg;
+  border: 1px solid @dx_separator;
+  border-radius: 12px;
+  padding: 6px 8px 6px 10px;
+}
+
+.dx-quick-reply-field button {
+  background-image: none;
+  box-shadow: none;
+  border: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+
+.dx-quick-reply-entry,
+.dx-quick-reply-entry:focus,
+.dx-quick-reply-entry:disabled {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  color: @dx_text;
+  padding: 0 4px;
+  min-height: 28px;
+}
+
+.dx-quick-reply-entry selection {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+}
+
+button.dx-quick-reply-menu {
+  background-color: transparent;
+  color: @dx_text_secondary;
+  border-radius: 8px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+
+button.dx-quick-reply-menu:hover,
+button.dx-quick-reply-menu:checked {
+  background-color: @dx_hover_bg;
+  color: @dx_text;
+}
+
+button.dx-quick-reply-chip {
+  /* Filled pills, as in the target; a hairline only on focus. */
+  background-color: @dx_hover_bg;
+  border: 1px solid transparent;
+  color: @dx_text;
+  border-radius: 999px;
+  padding: 5px 10px;
+  min-height: 0;
+  font-size: 0.9em;
+}
+
+button.dx-quick-reply-chip:hover {
+  /* Toward the text colour: darker on light themes, lighter on dark. */
+  background-color: mix(@dx_hover_bg, @dx_text, 0.08);
+  border-color: transparent;
+  color: @dx_text;
+}
+
+button.dx-quick-reply-chip:focus {
+  border-color: @dx_focus_ring;
+}
+
+button.dx-quick-reply-chip:disabled {
+  color: @dx_text_secondary;
+}
+
+button.dx-quick-reply-send {
+  background-color: @dx_accent;
+  color: @dx_on_accent;
+  border-radius: 10px;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+}
+
+button.dx-quick-reply-send:hover {
+  background-color: shade(@dx_accent, 1.08);
+}
+
+button.dx-quick-reply-send:active {
+  background-color: shade(@dx_accent, 0.92);
+}
+
+button.dx-quick-reply-send:disabled {
+  background-color: @dx_hover_bg;
+  color: @dx_text_secondary;
+}
+
+/* Sidebar (hybrid): Mailboxes rows, plain counts, account rows. */
+.dx-sidebar-section {
+  color: @dx_text_secondary;
+  font-weight: 600;
+  font-size: 0.85em;
+  padding: 14px 20px 6px 20px;
+}
+
+.dx-sidebar list.dx-sidebar-list row {
+  min-height: 32px;
+  padding: 0 10px;
+  margin: 0 10px;
+  border-radius: 8px;
+}
+
+.dx-sidebar list.dx-sidebar-list row image {
+  color: @dx_accent;
+}
+
+.dx-sidebar-list .dx-sidebar-number {
+  color: @dx_text_secondary;
+  font-size: 0.85em;
+  font-feature-settings: "tnum";
+}
+
+.dx-sidebar list.dx-sidebar-list row:selected:focus .dx-sidebar-number {
+  color: inherit;
+}
+
+.dx-sidebar treeview.view.dx-sidebar-account {
+  color: @dx_text;
+}
+
+.dx-sidebar treeview.view.dx-sidebar-account-avatar {
+  font-weight: 600;
+}
+
+/* Folder counts inside account trees: plain numbers, not pills. */
+.dx-sidebar treeview.view.dx-sidebar-count,
+.dx-sidebar treeview.view.dx-sidebar-count:selected,
+.dx-sidebar treeview.view.dx-favorite-selected.dx-sidebar-count:selected {
+  background-color: transparent;
+  color: @dx_text_secondary;
+}
+
+.dx-sidebar-footer {
+  border-top: none;
+  padding: 12px 20px 12px 20px; /* 20px = the Mailboxes rows' 10px margin + 10px padding */
+  /* Flat: the sidebar's own background, not a darker block. */
+  background-color: @dx_sidebar_bg;
 }
 
 /* ---------- Density (GSettings `density`, class set on the toplevel) ---------- */
@@ -387,8 +1473,8 @@ menu menuitem,
 
 menu menuitem:hover,
 .menu menuitem:hover {
-  background-color: @dx_accent;
-  color: @dx_on_accent;
+  background-color: @dx_hover_bg;
+  color: @dx_text;
 }
 
 menu menuitem accelerator {

@@ -125,6 +125,18 @@ dx_installed_versions() {
 # ---------------------------------------------------------------------------
 # Build
 
+# _dx_fresh_flag BDIR PREFIX — prints --fresh when BDIR was configured for
+# another install prefix. CMake caches pkg-config results (EDS include and
+# library dirs, Evolution's libdir) on first configure; reusing that cache
+# for a new lockhash links the new prefix against the old one, e.g. a module
+# RUNPATH that loads the previous build's libevolution-mail.so.
+_dx_fresh_flag() {
+  local cache="$1/CMakeCache.txt" old
+  [[ -f "$cache" ]] || return 0
+  old="$(sed -n 's/^CMAKE_INSTALL_PREFIX:PATH=//p' "$cache")"
+  [[ "$old" == "$2" ]] || printf '%s\n' --fresh
+}
+
 _dx_cmake_component() {
   local c="$1" prefix="$2" jobs="$3" with_tests="$4" src bdir
   local -a flags
@@ -138,7 +150,9 @@ _dx_cmake_component() {
     -DCMAKE_BUILD_TYPE=RelWithDebInfo
     "-DCMAKE_INSTALL_PREFIX=$prefix"
     -DLIB_SUFFIX=
-    "-DCMAKE_INSTALL_RPATH=$prefix/lib"
+    # Include both lib/ and the EDS private dir; without lib/, libexec
+    # binaries fail at runtime with "libebackend-1.2.so.11: not found".
+    "-DCMAKE_INSTALL_RPATH=$prefix/lib:$prefix/lib/evolution-data-server:$prefix/lib/evolution"
     -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON
     "-DSYSCONF_INSTALL_DIR=$prefix/etc"
   )
@@ -150,7 +164,8 @@ _dx_cmake_component() {
     if [[ "$with_tests" == 1 ]]; then flags+=(-DENABLE_TESTS=ON); else flags+=(-DENABLE_TESTS=OFF); fi
   fi
   dx_info "configure $c"
-  cmake -S "$src" -B "$bdir" "${flags[@]}" || return 1
+  # shellcheck disable=SC2046 # empty or one word
+  cmake $(_dx_fresh_flag "$bdir" "$prefix") -S "$src" -B "$bdir" "${flags[@]}" || return 1
   dx_info "build $c"
   ninja -C "$bdir" -j "$jobs" || return 1
   ninja -C "$bdir" install || return 1
@@ -161,7 +176,8 @@ _dx_build_module() {
   local prefix="$1" jobs="$2" bdir="$DX_BUILD_DIR/dxbh-omarchy"
   [[ -f "$DX_MODULES_DIR/CMakeLists.txt" ]] || { dx_warn "module sources absent; skipping dxbh-omarchy"; return 0; }
   dx_info "build dxbh-omarchy module"
-  cmake -S "$DX_MODULES_DIR" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  # shellcheck disable=SC2046 # empty or one word
+  cmake $(_dx_fresh_flag "$bdir" "$prefix") -S "$DX_MODULES_DIR" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     "-DCMAKE_INSTALL_PREFIX=$prefix" "-DCMAKE_INSTALL_RPATH=$prefix/lib" || return 1
   ninja -C "$bdir" -j "$jobs" && ninja -C "$bdir" install
 }
@@ -180,6 +196,9 @@ dx_build() {
   export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
   export CMAKE_PREFIX_PATH="$prefix"
   export PATH="$prefix/bin:$PATH"
+  # So cmake try_compile link checks (e.g. HAVE_I_CAL_RECURRENCE_GET_BY) can
+  # resolve prefix libs like libcamel when -Wl,--no-undefined is on.
+  export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
   if [[ "$only" == all ]]; then
     rm -f "$prefix/.dxbh-complete" "$prefix/.dxbh-versions"

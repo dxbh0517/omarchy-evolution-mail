@@ -1,0 +1,287 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 13:28:27 -0500
+Subject: [PATCH] message-list: row hover, even row padding, no star column
+
+Message rows get a quiet hover tint (half dx_hover_bg) when the theme
+defines it; the three-line cell has 7px above and below its lines
+(ECellVbox gains top and bottom padding) and a 14px end gutter; the
+vertical views drop the per-row star column, so the date sits at the
+row's edge (flagging stays in the reader and the top bar). The sectioned
+sidebar shows Gmail's "[Gmail]" no-select container as "Gmail".
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A3, A4
+Patch-Name: message-list-hover-rhythm
+---
+ data/views/mail/Wide_View_Normal.galview |  1 -
+ data/views/mail/Wide_View_Sent.galview   |  1 -
+ src/e-util/e-cell-vbox.c                 | 27 +++++++++++++--
+ src/e-util/e-cell-vbox.h                 |  7 ++++
+ src/e-util/e-table-item.c                | 43 +++++++++++++++++++++++-
+ src/mail/e-mail-list-header.c            |  5 ++-
+ src/mail/em-folder-tree.c                |  9 +++++
+ src/mail/message-list.c                  | 16 +++++++++
+ 8 files changed, 102 insertions(+), 7 deletions(-)
+
+diff --git a/data/views/mail/Wide_View_Normal.galview b/data/views/mail/Wide_View_Normal.galview
+index bac1147fe541cf064eb5447b4423a380d2cde74e..b1680f8572595df68f1b4c3f1f15585d69d73087 100644
+--- a/data/views/mail/Wide_View_Normal.galview
++++ b/data/views/mail/Wide_View_Normal.galview
+@@ -1,7 +1,6 @@
+ <?xml version="1.0"?>
+ <ETableState state-version="0.100000000000000">
+   <column source="16"/>
+-  <column source="1"/>
+   <grouping>
+     <leaf column="6" ascending="false"/>
+   </grouping>
+diff --git a/data/views/mail/Wide_View_Sent.galview b/data/views/mail/Wide_View_Sent.galview
+index 0fb803e238bb6ad81e7e2bf70ceaf1ce022c76e2..47634f48b17504cec6862c6bb4171906a0359ab6 100644
+--- a/data/views/mail/Wide_View_Sent.galview
++++ b/data/views/mail/Wide_View_Sent.galview
+@@ -1,7 +1,6 @@
+ <?xml version="1.0"?>
+ <ETableState state-version="0.100000000000000">
+   <column source="17"/>
+-  <column source="1"/>
+   <grouping>
+     <leaf column="6" ascending="false"/>
+   </grouping>
+diff --git a/src/e-util/e-cell-vbox.c b/src/e-util/e-cell-vbox.c
+index e6e5209f92e95a413af9f49a9ed7db40c7c54cad..394416e362f655e60886300f2a216af4d3f2edbe 100644
+--- a/src/e-util/e-cell-vbox.c
++++ b/src/e-util/e-cell-vbox.c
+@@ -128,8 +128,9 @@ ecv_draw (ECellView *ecell_view,
+           gint y2)
+ {
+ 	ECellVboxView *vbox_view = (ECellVboxView *) ecell_view;
++	ECellVbox *vbox = E_CELL_VBOX (ecell_view->ecell);
+ 
+-	gint subcell_offset = 0;
++	gint subcell_offset = vbox->pad_top;
+ 	gint i;
+ 
+ 	for (i = 0; i < vbox_view->subcell_view_count; i++) {
+@@ -167,7 +168,7 @@ ecv_event (ECellView *ecell_view,
+ 	ECellVboxView *vbox_view = (ECellVboxView *) ecell_view;
+ 	gint y = 0;
+ 	gint i;
+-	gint subcell_offset = 0;
++	gint subcell_offset = E_CELL_VBOX (ecell_view->ecell)->pad_top;
+ 
+ 	switch (gdk_event_get_event_type (event)) {
+ 	case GDK_BUTTON_PRESS:
+@@ -204,7 +205,8 @@ ecv_height (ECellView *ecell_view,
+             gint row)
+ {
+ 	ECellVboxView *vbox_view = (ECellVboxView *) ecell_view;
+-	gint height = 0;
++	ECellVbox *vbox = E_CELL_VBOX (ecell_view->ecell);
++	gint height = vbox->pad_top + vbox->pad_bottom;
+ 	gint i;
+ 
+ 	for (i = 0; i < vbox_view->subcell_view_count; i++) {
+@@ -322,3 +324,22 @@ e_cell_vbox_append (ECellVbox *vbox,
+ 	if (subcell)
+ 		g_object_ref_sink (subcell);
+ }
++
++/**
++ * e_cell_vbox_set_padding:
++ * @vbox: an #ECellVbox
++ * @top: pixels above the first subcell
++ * @bottom: pixels below the last subcell
++ *
++ * Sets the empty space at the top and bottom of every row of @vbox.
++ **/
++void
++e_cell_vbox_set_padding (ECellVbox *vbox,
++			 gint top,
++			 gint bottom)
++{
++	g_return_if_fail (E_IS_CELL_VBOX (vbox));
++
++	vbox->pad_top = MAX (top, 0);
++	vbox->pad_bottom = MAX (bottom, 0);
++}
+diff --git a/src/e-util/e-cell-vbox.h b/src/e-util/e-cell-vbox.h
+index cf109a2ae5fb7ff73371a1e986ea4c4ec5e6f8de..ccbbc85d0d267fc30a3d5fe6ee6263127095bea9 100644
+--- a/src/e-util/e-cell-vbox.h
++++ b/src/e-util/e-cell-vbox.h
+@@ -48,6 +48,10 @@ struct _ECellVbox {
+ 	gint subcell_count;
+ 	ECell **subcells;
+ 	gint *model_cols;
++
++	/* Space above the first and below the last subcell. */
++	gint pad_top;
++	gint pad_bottom;
+ };
+ 
+ struct _ECellVboxView  {
+@@ -67,6 +71,9 @@ ECell *		e_cell_vbox_new			(void);
+ void		e_cell_vbox_append		(ECellVbox *vbox,
+ 						 ECell *subcell,
+ 						 gint model_col);
++void		e_cell_vbox_set_padding		(ECellVbox *vbox,
++						 gint top,
++						 gint bottom);
+ 
+ G_END_DECLS
+ 
+diff --git a/src/e-util/e-table-item.c b/src/e-util/e-table-item.c
+index 17a016b40dbd4cac49f8918a1b048add2ec4082c..8a3b238ff61685530062f4c605aeac61a212ffa9 100644
+--- a/src/e-util/e-table-item.c
++++ b/src/e-util/e-table-item.c
+@@ -304,6 +304,32 @@ eti_editing (ETableItem *eti)
+ 		return TRUE;
+ }
+ 
++/* The view row under the pointer, or -1. */
++#define ETI_HOVER_ROW_KEY "dx-hover-row"
++
++static gint
++eti_get_hover_row (ETableItem *eti)
++{
++	return GPOINTER_TO_INT (g_object_get_data (G_OBJECT (eti), ETI_HOVER_ROW_KEY)) - 1;
++}
++
++static void
++eti_set_hover_row (ETableItem *eti,
++		   gint row)
++{
++	gint old = eti_get_hover_row (eti);
++
++	if (old == row)
++		return;
++
++	g_object_set_data (G_OBJECT (eti), ETI_HOVER_ROW_KEY, GINT_TO_POINTER (row + 1));
++
++	if (old >= 0 && old < eti->rows)
++		e_table_item_redraw_row (eti, old);
++	if (row >= 0 && row < eti->rows)
++		e_table_item_redraw_row (eti, row);
++}
++
+ static void
+ eti_get_cell_background_color (ETableItem *eti,
+                                gint row,
+@@ -342,7 +368,17 @@ eti_get_cell_background_color (ETableItem *eti,
+ 			else
+ 				e_utils_get_theme_color (canvas, "theme_unfocused_selected_bg_color,theme_selected_bg_color", E_UTILS_DEFAULT_THEME_UNFOCUSED_SELECTED_BG_COLOR, background);
+ 		} else {
++			GdkRGBA hover;
++
+ 			e_utils_get_theme_color (canvas, "theme_base_color", E_UTILS_DEFAULT_THEME_BASE_COLOR, background);
++
++			/* A quiet hover tint, when the theme defines dx_hover_bg. */
++			if (row == eti_get_hover_row (eti) &&
++			    gtk_style_context_lookup_color (gtk_widget_get_style_context (canvas), "dx_hover_bg", &hover)) {
++				background->red = (background->red + hover.red) / 2.0;
++				background->green = (background->green + hover.green) / 2.0;
++				background->blue = (background->blue + hover.blue) / 2.0;
++			}
+ 		}
+ 	}
+ 
+@@ -2756,8 +2792,12 @@ eti_event (GnomeCanvasItem *item,
+ 			}
+ 		}
+ 
+-		if (!find_cell (eti, event_x_item, event_y_item, &col, &row, &x1, &y1))
++		if (!find_cell (eti, event_x_item, event_y_item, &col, &row, &x1, &y1)) {
++			eti_set_hover_row (eti, -1);
+ 			return TRUE;
++		}
++
++		eti_set_hover_row (eti, row);
+ 
+ 		if (eti->motion_row != -1 && eti->motion_col != -1 &&
+ 		    (row != eti->motion_row || col != eti->motion_col)) {
+@@ -3050,6 +3090,7 @@ eti_event (GnomeCanvasItem *item,
+ 				eti->motion_col, eti->motion_row, 0);
+ 		eti->motion_row = -1;
+ 		eti->motion_col = -1;
++		eti_set_hover_row (eti, -1);
+ 
+ 		break;
+ 
+diff --git a/src/mail/e-mail-list-header.c b/src/mail/e-mail-list-header.c
+index 7626a604bd490c677d01879fb8bf5f8a354706a1..20e877f0c2bd883c6cd4fd9e9e213c85d2a45a80 100644
+--- a/src/mail/e-mail-list-header.c
++++ b/src/mail/e-mail-list-header.c
+@@ -688,8 +688,11 @@ create_bundles (HeaderData *hd)
+ 		hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
+ 		gtk_container_add (GTK_CONTAINER (row), hbox);
+ 
++		/* On the message rows' grid: the icon centred in the avatar
++		 * column (46px) and the title where sender names start. */
+ 		widget = gtk_image_new_from_icon_name (bundles[ii].icon_name, GTK_ICON_SIZE_BUTTON);
+-		gtk_widget_set_size_request (widget, 32, -1);
++		gtk_widget_set_size_request (widget, 46, -1);
++		gtk_widget_set_margin_end (widget, 8);
+ 		add_class (widget, "dx-bundle-icon");
+ 		gtk_box_pack_start (GTK_BOX (hbox), widget, FALSE, FALSE, 0);
+ 
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index e4043125daa6ebb791c649cc34b210a0ea3a1763..fd6fc2234a348eb49cd0d98720459d2ce6f381c3 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -903,6 +903,15 @@ folder_tree_render_display_name (GtkTreeViewColumn *column,
+ 		g_object_set (renderer, "text", name_and_unread, NULL);
+ 		g_free (name_and_unread);
+ 
++	} else if (self->priv->sectioned && !editable && name && name[0] == '[' &&
++		   strlen (name) > 2 && name[strlen (name) - 1] == ']' &&
++		   (folder_flags & CAMEL_FOLDER_NOSELECT) != 0) {
++		/* Gmail's "[Gmail]" container (All Mail, Starred, Spam...)
++		 * is not a folder of the user's; show it as plain "Gmail". */
++		gchar *plain = g_strndup (name + 1, strlen (name) - 2);
++
++		g_object_set (renderer, "text", plain, NULL);
++		g_free (plain);
+ 	} else {
+ 		g_object_set (renderer, "text", name, NULL);
+ 	}
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 7c360ede77389d16fe7506ff16f2040453778848..dde5ae5aa5cdfb2c226fc927f2e13519c00e3562 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -1935,6 +1935,13 @@ message_list_clean_preview (const gchar *preview,
+ 			continue;
+ 		}
+ 
++		/* Invisible padding newsletters put after their preheader
++		 * (zero-width spaces and joiners, soft hyphens, U+034F). */
++		if (g_unichar_type (c) == G_UNICODE_FORMAT || c == 0x034F) {
++			p = g_utf8_next_char (p);
++			continue;
++		}
++
+ 		prev = c;
+ 		p = g_utf8_next_char (p);
+ 
+@@ -2485,6 +2492,8 @@ create_three_line_composite_cell (gint col)
+ 	ECell *cell_subject, *cell_preview, *cell_tree, *cell_row, *cell_avatar;
+ 
+ 	cell_vbox = e_cell_vbox_new ();
++	/* Even breathing room above the sender and below the last line. */
++	e_cell_vbox_set_padding (E_CELL_VBOX (cell_vbox), 7, 7);
+ 	cell_hbox = e_cell_hbox_new ();
+ 
+ 	cell_unread = e_cell_mark_new (E_CELL_MARK_DOT, 8);
+@@ -2553,6 +2562,13 @@ create_three_line_composite_cell (gint col)
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_unread, COL_UNREAD, -16);
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_avatar, col, -46);
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_vbox, col, 100);
++	/* An empty 14px gutter, so the date stays 16px off the pane edge. */
++	{
++		ECell *cell_gutter = e_cell_vbox_new ();
++
++		e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_gutter, col, -14);
++		g_object_unref (cell_gutter);
++	}
+ 
+ 	g_object_unref (cell_hbox);
+ 	g_object_unref (cell_unread);

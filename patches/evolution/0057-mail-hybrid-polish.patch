@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 13:11:54 -0500
+Subject: [PATCH] mail: selected-row bar, tab section labels, quiet account
+ status
+
+A selected message row gets a 3px accent bar in its leading gutter; the
+list header names every category tab, not only Primary; the sectioned
+sidebar shows an account's connection icon only when it is not online;
+Inbox uses the same tray icon as the account tree; the top bar's overflow
+button keeps an 8px gap from New.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A3, A4, A6
+Patch-Name: mail-hybrid-polish
+---
+ src/e-util/e-cell-avatar.c              | 15 ++++++++++++
+ src/mail/e-mail-list-header.c           |  6 ++++-
+ src/mail/em-folder-tree.c               | 31 ++++++++++++++++++++++---
+ src/modules/mail/e-mail-shell-sidebar.c |  2 +-
+ src/shell/e-shell-topbar.c              |  2 +-
+ 5 files changed, 50 insertions(+), 6 deletions(-)
+
+diff --git a/src/e-util/e-cell-avatar.c b/src/e-util/e-cell-avatar.c
+index 610b70ddc366457a5141b0e5d6977f55f264f034..3b97269efcf27a32d024b295e1be59bf305e5c33 100644
+--- a/src/e-util/e-cell-avatar.c
++++ b/src/e-util/e-cell-avatar.c
+@@ -370,6 +370,17 @@ mark_draw (ECellView *ecell_view,
+ 
+ 	on = GPOINTER_TO_INT (e_table_model_value_at (ecell_view->e_table_model, model_col, row)) != 0;
+ 
++	/* The dot sits in the row's leading gutter: a selected row also gets
++	 * a 3px accent bar along its left edge there. */
++	if (mark->shape == E_CELL_MARK_DOT && (flags & E_CELL_SELECTED) != 0) {
++		e_utils_get_theme_color (widget, "dx_accent,theme_selected_bg_color", "#3584e4", &rgba);
++		cairo_save (cr);
++		gdk_cairo_set_source_rgba (cr, &rgba);
++		cairo_rectangle (cr, x1, y1, 3, y2 - y1);
++		cairo_fill (cr);
++		cairo_restore (cr);
++	}
++
+ 	/* Read rows show no dot; an unflagged row shows its outline star only
+ 	 * while selected, as the hint that a click there flags it. */
+ 	if (!on && (mark->shape == E_CELL_MARK_DOT || !(flags & E_CELL_SELECTED)))
+@@ -378,6 +389,10 @@ mark_draw (ECellView *ecell_view,
+ 	cx = x1 + (x2 - x1) / 2.0;
+ 	cy = y1 + (y2 - y1) / 2.0;
+ 
++	/* Clear of the selected row's accent bar, so the dot stays round. */
++	if (mark->shape == E_CELL_MARK_DOT && (flags & E_CELL_SELECTED) != 0)
++		cx = MAX (cx, x1 + 3 + 2 + size / 2.0);
++
+ 	if (on && mark->shape == E_CELL_MARK_DOT)
+ 		e_utils_get_theme_color (widget, "dx_unread,dx_accent,theme_selected_bg_color", "#3584e4", &rgba);
+ 	else if (on)
+diff --git a/src/mail/e-mail-list-header.c b/src/mail/e-mail-list-header.c
+index 7354000a6a63b38fe3078b4ef481b20690f28147..7626a604bd490c677d01879fb8bf5f8a354706a1 100644
+--- a/src/mail/e-mail-list-header.c
++++ b/src/mail/e-mail-list-header.c
+@@ -228,7 +228,11 @@ header_update_visibility (HeaderData *hd)
+ 	gboolean on_primary = hd->categorized && hd->category == E_MAIL_CATEGORY_PRIMARY;
+ 
+ 	gtk_widget_set_visible (hd->tabs_box, hd->categorized);
+-	gtk_widget_set_visible (hd->section_label, on_primary);
++	/* "People" on Primary, else the tab's own name, so the row with the
++	 * refresh, sort and unread tools is never an unlabelled strip. */
++	gtk_label_set_text (GTK_LABEL (hd->section_label), on_primary || !hd->categorized ?
++		_("People") : e_mail_category_get_label (hd->category));
++	gtk_widget_set_visible (hd->section_label, hd->categorized);
+ 	gtk_widget_set_visible (hd->bundles_box, on_primary);
+ }
+ 
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index ede884dff4a653d936d578fd7bd1f098a3c61674..e4043125daa6ebb791c649cc34b210a0ea3a1763 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -1113,7 +1113,7 @@ folder_tree_avatar_renderer_render (GtkCellRenderer *cell,
+ 	if (!font)
+ 		font = pango_font_description_new ();
+ 	pango_font_description_set_weight (font, PANGO_WEIGHT_SEMIBOLD);
+-	pango_font_description_set_absolute_size (font, diameter * 0.42 * PANGO_SCALE);
++	pango_font_description_set_absolute_size (font, diameter * 0.55 * PANGO_SCALE);
+ 
+ 	layout = gtk_widget_create_pango_layout (widget, letter);
+ 	pango_layout_set_font_description (layout, font);
+@@ -1176,6 +1176,30 @@ folder_tree_render_avatar (GtkTreeViewColumn *column,
+ 	g_clear_object (&service);
+ }
+ 
++/* The account's connection icon; sectioned, it shows only when there is
++ * something to tell (offline, unreachable, an error), not while online. */
++static void
++folder_tree_render_status_icon (GtkTreeViewColumn *column,
++				GtkCellRenderer *renderer,
++				GtkTreeModel *model,
++				GtkTreeIter *iter,
++				gpointer user_data)
++{
++	EMFolderTree *self = user_data;
++	gboolean visible = FALSE;
++	guint status_code = EMFT_STATUS_CODE_UNKNOWN;
++
++	gtk_tree_model_get (model, iter,
++		COL_STATUS_ICON_VISIBLE, &visible,
++		COL_UINT_STATUS_CODE, &status_code,
++		-1);
++
++	if (self->priv->sectioned && status_code == EMFT_STATUS_CODE_CONNECTED)
++		visible = FALSE;
++
++	g_object_set (renderer, "visible", visible, NULL);
++}
++
+ /* Sectioned, the empty space before a folder's icon (see
+  * FOLDER_TREE_FOLDER_SPACER). */
+ static void
+@@ -1946,8 +1970,9 @@ folder_tree_constructed (GObject *object)
+ 	gtk_tree_view_column_pack_end (column, renderer, FALSE);
+ 	gtk_tree_view_column_add_attribute (
+ 		column, renderer, "gicon", COL_STATUS_ICON);
+-	gtk_tree_view_column_add_attribute (
+-		column, renderer, "visible", COL_STATUS_ICON_VISIBLE);
++	gtk_tree_view_column_set_cell_data_func (
++		column, renderer,
++		folder_tree_render_status_icon, object, NULL);
+ 
+ 	g_signal_connect_object (tree_view, "query-tooltip",
+ 		G_CALLBACK (em_folder_tree_query_tooltip_cb), renderer, 0);
+diff --git a/src/modules/mail/e-mail-shell-sidebar.c b/src/modules/mail/e-mail-shell-sidebar.c
+index 04cf3753b60e50b301948408c65c7920e03d316a..37619087ea696998041183814144590840e0db22 100644
+--- a/src/modules/mail/e-mail-shell-sidebar.c
++++ b/src/modules/mail/e-mail-shell-sidebar.c
+@@ -27,7 +27,7 @@ static const struct {
+ 	guint32 folder_type;	/* of the default account's folder */
+ 	gboolean show_count;	/* unread; the total for Drafts */
+ } slot_info[N_SLOTS] = {
+-	{ N_("Inbox"), "mail-unread-symbolic", CAMEL_FOLDER_TYPE_INBOX, TRUE },
++	{ N_("Inbox"), "mail-inbox-symbolic", CAMEL_FOLDER_TYPE_INBOX, TRUE },
+ 	{ N_("Flagged"), "non-starred-symbolic", 0, TRUE },
+ 	{ N_("Snoozed"), "alarm-symbolic", 0, TRUE },
+ 	{ N_("Sent"), "mail-send-symbolic", CAMEL_FOLDER_TYPE_SENT, FALSE },
+diff --git a/src/shell/e-shell-topbar.c b/src/shell/e-shell-topbar.c
+index 6eba84881d09bba5cbcaea811c35196f2ec6244f..003420ffe1de13ad8c8c24be2d90b35a6987818d 100644
+--- a/src/shell/e-shell-topbar.c
++++ b/src/shell/e-shell-topbar.c
+@@ -30,7 +30,7 @@
+  * New are 34px tall (see .dx-topbar-search and .dx-topbar-new). */
+ #define SEARCH_WIDTH 330
+ #define SEARCH_NEW_SPACING 12
+-#define NEW_MORE_SPACING 4
++#define NEW_MORE_SPACING 8
+ #define END_MARGIN 12
+ 
+ struct _EShellTopbarPrivate {

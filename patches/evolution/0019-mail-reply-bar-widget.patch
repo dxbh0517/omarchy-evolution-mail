@@ -1,0 +1,329 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:01:11 -0500
+Subject: [PATCH] =?UTF-8?q?mail:=20EMailReplyBar,=20a=20Reply=20=E2=96=BE?=
+ =?UTF-8?q?=20control=20for=20the=20reader?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+One Reply button with an arrow menu for Reply All and Forward, under the
+message, as in the mockups. It mirrors the stock reader actions'
+sensitivity (looked up quietly: right after construction they are not
+registered yet), runs them on click, and shows itself only while a
+message is displayed. The separate message window (EMailBrowser) gets it
+too.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (reader matches the mockups)
+Patch-Name: mail-reply-bar-widget
+---
+ src/mail/CMakeLists.txt     |   2 +
+ src/mail/e-mail-browser.c   |   4 +
+ src/mail/e-mail-reply-bar.c | 226 ++++++++++++++++++++++++++++++++++++
+ src/mail/e-mail-reply-bar.h |  21 ++++
+ 4 files changed, 253 insertions(+)
+ create mode 100644 src/mail/e-mail-reply-bar.c
+ create mode 100644 src/mail/e-mail-reply-bar.h
+
+diff --git a/src/mail/CMakeLists.txt b/src/mail/CMakeLists.txt
+index 96e931601040b0e35fc02148eff05ec5c333f10d..e6e09915460bd1f8e81d150e33b747ede0dbe5d4 100644
+--- a/src/mail/CMakeLists.txt
++++ b/src/mail/CMakeLists.txt
+@@ -83,6 +83,7 @@ set(SOURCES
+ 	e-mail-reader-utils.c
+ 	e-mail-reader.c
+ 	e-mail-remote-content.c
++	e-mail-reply-bar.c
+ 	e-mail-remote-content-popover.c
+ 	e-mail-request.c
+ 	e-mail-composer-mode-override.c
+@@ -176,6 +177,7 @@ set(HEADERS
+ 	e-mail-reader.h
+ 	e-mail-remote-content.h
+ 	e-mail-remote-content-popover.h
++	e-mail-reply-bar.h
+ 	e-mail-request.h
+ 	e-mail-composer-mode-override.h
+ 	e-mail-send-account-override.h
+diff --git a/src/mail/e-mail-browser.c b/src/mail/e-mail-browser.c
+index 24fae9be681ecb00a2cf0678fd440b52fcf80897..f48d3f381dfad5b60c2796e432e4501df45bed1e 100644
+--- a/src/mail/e-mail-browser.c
++++ b/src/mail/e-mail-browser.c
+@@ -17,6 +17,7 @@
+ 
+ #include "e-mail-reader.h"
+ #include "e-mail-reader-utils.h"
++#include "e-mail-reply-bar.h"
+ #include "em-folder-tree-model.h"
+ #include "message-list.h"
+ 
+@@ -799,6 +800,9 @@ mail_browser_constructed (GObject *object)
+ 
+ 	gtk_box_pack_start (GTK_BOX (container), browser->priv->preview_pane, TRUE, TRUE, 0);
+ 
++	/* Reply bar under the message; it shows itself while one is displayed. */
++	gtk_box_pack_start (GTK_BOX (container), e_mail_reply_bar_new (reader), FALSE, FALSE, 0);
++
+ 	e_binding_bind_property_full (
+ 		attachment_store, "num-attachments",
+ 		widget, "attachments-visible",
+diff --git a/src/mail/e-mail-reply-bar.c b/src/mail/e-mail-reply-bar.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2366cd70912b7b70c345ef2079d9d568660fc1ec
+--- /dev/null
++++ b/src/mail/e-mail-reply-bar.c
+@@ -0,0 +1,226 @@
++/*
++ * e-mail-reply-bar.c
++ *
++ * SPDX-FileCopyrightText: (C) 2026 dxbh evolution-mail
++ *
++ * A "Reply ▾" bar under the displayed message, as in phone mail apps:
++ * the main button replies to the sender, the arrow opens a menu with
++ * Reply All and Forward. Runs the stock reader actions, so it shares
++ * their sensitivity with the toolbar. Shown only while a message is.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#include "evolution-config.h"
++
++#include <glib/gi18n.h>
++#include <e-util/e-util.h>
++
++#include "e-mail-display.h"
++#include "e-mail-reader.h"
++#include "e-mail-reply-bar.h"
++
++#define REPLY_BAR_DATA_KEY "dx-reply-bar-data"
++#define ACTION_DATA_KEY "dx-action"
++
++typedef struct {
++	EMailReader *reader; /* not referenced; the reader owns the bar */
++	GtkWidget *reply_button;
++	GtkWidget *menu_button;
++	GtkWidget *reply_all_item;
++	GtkWidget *forward_item;
++} ReplyBarData;
++
++static EUIAction *
++reply_bar_lookup_action (ReplyBarData *data,
++			 GtkWidget *widget)
++{
++	const gchar *name;
++
++	name = g_object_get_data (G_OBJECT (widget), ACTION_DATA_KEY);
++	if (!name)
++		return NULL;
++
++	EUIManager *ui_manager;
++
++	/* Quiet lookup: right after construction the reader's actions are not
++	 * registered yet; e_mail_reader_get_action() would log a critical. */
++	ui_manager = e_mail_reader_get_ui_manager (data->reader);
++
++	return ui_manager ? e_ui_manager_get_action (ui_manager, name) : NULL;
++}
++
++static gboolean
++reply_bar_sync_widget (ReplyBarData *data,
++		       GtkWidget *widget)
++{
++	EUIAction *action;
++	gboolean sensitive;
++
++	action = reply_bar_lookup_action (data, widget);
++	sensitive = action && e_ui_action_get_sensitive (action);
++	gtk_widget_set_sensitive (widget, sensitive);
++
++	return sensitive;
++}
++
++static void
++reply_bar_activate (ReplyBarData *data,
++		    GtkWidget *widget)
++{
++	EUIAction *action;
++
++	action = reply_bar_lookup_action (data, widget);
++	if (action && e_ui_action_get_sensitive (action))
++		g_action_activate (G_ACTION (action), NULL);
++}
++
++static void
++reply_bar_button_clicked_cb (GtkButton *button,
++			     ReplyBarData *data)
++{
++	reply_bar_activate (data, GTK_WIDGET (button));
++}
++
++static void
++reply_bar_menu_item_activate_cb (GtkMenuItem *item,
++				 ReplyBarData *data)
++{
++	reply_bar_activate (data, GTK_WIDGET (item));
++}
++
++static void
++reply_bar_update_actions_cb (EMailReader *reader,
++			     guint32 state,
++			     GtkWidget *bar)
++{
++	e_mail_reply_bar_sync (bar);
++}
++
++static void
++reply_bar_notify_part_list_cb (EMailDisplay *display,
++			       GParamSpec *param,
++			       GtkWidget *bar)
++{
++	EMailPartList *part_list;
++
++	part_list = e_mail_display_get_part_list (display);
++	gtk_widget_set_visible (bar,
++		part_list && e_mail_part_list_get_message (part_list));
++}
++
++static GtkWidget *
++reply_bar_add_menu_item (GtkWidget *menu,
++			 const gchar *label,
++			 const gchar *action_name,
++			 ReplyBarData *data)
++{
++	GtkWidget *item;
++
++	item = gtk_menu_item_new_with_mnemonic (label);
++	g_object_set_data (G_OBJECT (item), ACTION_DATA_KEY, (gpointer) action_name);
++	g_signal_connect (item, "activate",
++		G_CALLBACK (reply_bar_menu_item_activate_cb), data);
++	gtk_menu_shell_append (GTK_MENU_SHELL (menu), item);
++	gtk_widget_show (item);
++
++	return item;
++}
++
++/**
++ * e_mail_reply_bar_new:
++ * @reader: an #EMailReader
++ *
++ * Creates the reply bar for @reader. The bar keeps its buttons in step
++ * with the reader's actions and hides itself while no message is shown.
++ * Pack it under the reader's #EMailDisplay.
++ *
++ * Returns: (transfer floating): a new reply bar
++ **/
++GtkWidget *
++e_mail_reply_bar_new (EMailReader *reader)
++{
++	ReplyBarData *data;
++	EMailDisplay *display;
++	GtkWidget *bar, *linked, *menu;
++
++	g_return_val_if_fail (E_IS_MAIL_READER (reader), NULL);
++
++	data = g_new0 (ReplyBarData, 1);
++	data->reader = reader;
++
++	bar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++	gtk_widget_set_no_show_all (bar, TRUE);
++	gtk_widget_set_name (bar, "dx-reply-bar");
++	gtk_style_context_add_class (gtk_widget_get_style_context (bar), "dx-reply-bar");
++	g_object_set_data_full (G_OBJECT (bar), REPLY_BAR_DATA_KEY, data, g_free);
++
++	linked = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
++	gtk_style_context_add_class (gtk_widget_get_style_context (linked), "linked");
++	gtk_box_pack_start (GTK_BOX (bar), linked, FALSE, FALSE, 0);
++	gtk_widget_show (linked);
++
++	data->reply_button = gtk_button_new_with_mnemonic (_("_Reply"));
++	gtk_widget_set_focus_on_click (data->reply_button, FALSE);
++	gtk_widget_set_tooltip_text (data->reply_button, _("Reply to the sender of this message"));
++	gtk_style_context_add_class (
++		gtk_widget_get_style_context (data->reply_button), "dx-reply-button");
++	g_object_set_data (G_OBJECT (data->reply_button), ACTION_DATA_KEY, (gpointer) "mail-reply-sender");
++	g_signal_connect (data->reply_button, "clicked",
++		G_CALLBACK (reply_bar_button_clicked_cb), data);
++	gtk_box_pack_start (GTK_BOX (linked), data->reply_button, FALSE, FALSE, 0);
++	gtk_widget_show (data->reply_button);
++
++	menu = gtk_menu_new ();
++	data->reply_all_item = reply_bar_add_menu_item (menu, _("Reply _All"), "mail-reply-all", data);
++	data->forward_item = reply_bar_add_menu_item (menu, _("_Forward"), "mail-forward", data);
++
++	data->menu_button = gtk_menu_button_new ();
++	gtk_widget_set_focus_on_click (data->menu_button, FALSE);
++	gtk_widget_set_tooltip_text (data->menu_button, _("More reply options"));
++	gtk_style_context_add_class (
++		gtk_widget_get_style_context (data->menu_button), "dx-reply-menu-button");
++	gtk_menu_button_set_popup (GTK_MENU_BUTTON (data->menu_button), menu);
++	gtk_box_pack_start (GTK_BOX (linked), data->menu_button, FALSE, FALSE, 0);
++	gtk_widget_show (data->menu_button);
++
++	/* After the reader's own handler has set the action states. */
++	g_signal_connect_object (reader, "update-actions",
++		G_CALLBACK (reply_bar_update_actions_cb), bar, G_CONNECT_AFTER);
++
++	display = e_mail_reader_get_mail_display (reader);
++	if (display) {
++		g_signal_connect_object (display, "notify::part-list",
++			G_CALLBACK (reply_bar_notify_part_list_cb), bar, 0);
++		reply_bar_notify_part_list_cb (display, NULL, bar);
++	}
++
++	e_mail_reply_bar_sync (bar);
++
++	return bar;
++}
++
++/**
++ * e_mail_reply_bar_sync:
++ * @bar: a reply bar from e_mail_reply_bar_new()
++ *
++ * Mirrors the sensitivity of the reply, reply-all and forward actions:
++ * insensitive with several messages selected or no usable account,
++ * exactly like the toolbar. Called on the reader's "update-actions".
++ **/
++void
++e_mail_reply_bar_sync (GtkWidget *bar)
++{
++	ReplyBarData *data;
++	gboolean any_menu_item;
++
++	g_return_if_fail (GTK_IS_WIDGET (bar));
++
++	data = g_object_get_data (G_OBJECT (bar), REPLY_BAR_DATA_KEY);
++	g_return_if_fail (data != NULL);
++
++	reply_bar_sync_widget (data, data->reply_button);
++	any_menu_item = reply_bar_sync_widget (data, data->reply_all_item);
++	any_menu_item = reply_bar_sync_widget (data, data->forward_item) || any_menu_item;
++	gtk_widget_set_sensitive (data->menu_button, any_menu_item);
++}
+diff --git a/src/mail/e-mail-reply-bar.h b/src/mail/e-mail-reply-bar.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..09b47a5994cee7340bf907c3e9800230467b8895
+--- /dev/null
++++ b/src/mail/e-mail-reply-bar.h
+@@ -0,0 +1,21 @@
++/*
++ * e-mail-reply-bar.h
++ *
++ * SPDX-FileCopyrightText: (C) 2026
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#ifndef E_MAIL_REPLY_BAR_H
++#define E_MAIL_REPLY_BAR_H
++
++#include <gtk/gtk.h>
++#include <mail/e-mail-reader.h>
++
++G_BEGIN_DECLS
++
++GtkWidget *	e_mail_reply_bar_new		(EMailReader *reader);
++void		e_mail_reply_bar_sync		(GtkWidget *bar);
++
++G_END_DECLS
++
++#endif /* E_MAIL_REPLY_BAR_H */

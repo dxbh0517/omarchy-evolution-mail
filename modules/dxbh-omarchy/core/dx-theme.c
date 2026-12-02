@@ -18,6 +18,7 @@ struct _DxTheme {
 	GtkCssProvider *base;
 	GtkCssProvider *accent;
 	GtkCssProvider *fonts;
+	GtkCssProvider *bridge;
 
 	GSList *windows; /* GtkWidget *, weak */
 	gulong changed_id;
@@ -35,6 +36,34 @@ G_DEFINE_TYPE (DxTheme, dx_theme, G_TYPE_OBJECT)
 
 static const gchar *known_themes[] = { DX_THEME_NAMES, NULL };
 
+/* Evolution's canvas widgets (message list, calendar, To Do bar) and the
+ * mail preview's injected CSS look up GTK's named theme colours with
+ * gtk_style_context_lookup_color(), not CSS selectors. Point those names at
+ * our tokens so every surface follows the palette, not the desktop's
+ * Adwaita-dark. Lives here, not in base.css: base.css holds rules only. */
+static const gchar named_color_bridge[] =
+	"@define-color theme_bg_color @dx_window_bg;\n"
+	"@define-color theme_fg_color @dx_text;\n"
+	"@define-color theme_base_color @dx_view_bg;\n"
+	"@define-color theme_text_color @dx_text;\n"
+	"@define-color theme_selected_bg_color @dx_selected_bg;\n"
+	"@define-color theme_selected_fg_color @dx_selected_fg;\n"
+	"@define-color theme_unfocused_bg_color @dx_window_bg;\n"
+	"@define-color theme_unfocused_fg_color @dx_text;\n"
+	"@define-color theme_unfocused_base_color @dx_view_bg;\n"
+	"@define-color theme_unfocused_text_color @dx_text;\n"
+	"@define-color theme_unfocused_selected_bg_color @dx_selected_bg;\n"
+	"@define-color theme_unfocused_selected_fg_color @dx_selected_fg;\n"
+	"@define-color insensitive_fg_color @dx_text_secondary;\n"
+	"@define-color borders @dx_border;\n"
+	"@define-color unfocused_borders @dx_border;\n";
+
+const gchar *
+dx_theme_get_named_color_bridge (void)
+{
+	return named_color_bridge;
+}
+
 gboolean
 dx_theme_is_known (const gchar *name)
 {
@@ -51,6 +80,12 @@ dx_theme_resolve (const gchar *theme,
 		if (g_strcmp0 (theme, known_themes[i]) == 0)
 			return known_themes[i];
 	}
+
+	/* Renamed palettes from the first four-theme set. */
+	if (g_strcmp0 (theme, "graphite") == 0)
+		return "signal";
+	if (g_strcmp0 (theme, "sandstone") == 0)
+		return "ink-bone";
 
 	/* "auto" (or anything unknown) follows the desktop. */
 	if (color_scheme && (g_str_equal (color_scheme, "prefer-dark") || g_str_equal (color_scheme, "dark")))
@@ -259,6 +294,26 @@ update_fonts (DxTheme *theme)
 		load_provider (theme->fonts, NULL, theme->fonts_css);
 }
 
+gboolean
+dx_theme_palette_is_dark (DxTheme *theme)
+{
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *view_bg = NULL;
+	DxRgb rgb;
+
+	g_return_val_if_fail (DX_IS_THEME (theme), FALSE);
+
+	if (!theme->active)
+		return FALSE;
+
+	file = g_strconcat (theme->active, ".css", NULL);
+	path = theme_path (theme, file);
+	view_bg = dx_theme_read_token (path, "dx_view_bg");
+
+	return view_bg && dx_color_parse (view_bg, &rgb) && dx_color_luminance (&rgb) < 0.18;
+}
+
 static void
 update_palette (DxTheme *theme)
 {
@@ -283,6 +338,20 @@ update_palette (DxTheme *theme)
 
 	/* dx_focus_ring / dx_unread depend on the palette's view background. */
 	update_accent (theme);
+
+	/* Keep stock GTK widgets on the palette's side of light/dark: Omarchy
+	 * often runs Adwaita-dark system-wide, which would leave buttons and
+	 * entries dark under a light palette. Only with a real screen, so unit
+	 * tests never touch the process GtkSettings. */
+	if (theme->screen) {
+		GtkSettings *gs = gtk_settings_get_for_screen (theme->screen);
+		gboolean dark = dx_theme_palette_is_dark (theme);
+
+		g_object_set (gs,
+			"gtk-application-prefer-dark-theme", dark,
+			"gtk-theme-name", dark ? "Adwaita-dark" : "Adwaita",
+			NULL);
+	}
 
 	if (changed)
 		g_object_notify_by_pspec (G_OBJECT (theme), properties[PROP_ACTIVE_THEME]);
@@ -369,7 +438,8 @@ dx_theme_dispose (GObject *object)
 	if (theme->screen) {
 		GtkStyleProvider *providers[] = {
 			GTK_STYLE_PROVIDER (theme->palette), GTK_STYLE_PROVIDER (theme->base),
-			GTK_STYLE_PROVIDER (theme->accent), GTK_STYLE_PROVIDER (theme->fonts)
+			GTK_STYLE_PROVIDER (theme->accent), GTK_STYLE_PROVIDER (theme->fonts),
+			GTK_STYLE_PROVIDER (theme->bridge)
 		};
 		guint i;
 
@@ -385,6 +455,7 @@ dx_theme_dispose (GObject *object)
 	g_clear_object (&theme->base);
 	g_clear_object (&theme->accent);
 	g_clear_object (&theme->fonts);
+	g_clear_object (&theme->bridge);
 	g_clear_object (&theme->settings);
 
 	G_OBJECT_CLASS (dx_theme_parent_class)->dispose (object);
@@ -484,6 +555,7 @@ dx_theme_attach_screen (DxTheme *theme,
 	theme->base = gtk_css_provider_new ();
 	theme->accent = gtk_css_provider_new ();
 	theme->fonts = gtk_css_provider_new ();
+	theme->bridge = gtk_css_provider_new ();
 
 	/* Palette first so base.css resolves @dx_* when it is parsed. */
 	update_palette (theme);
@@ -494,7 +566,10 @@ dx_theme_attach_screen (DxTheme *theme,
 		g_warning ("dxbh-omarchy: no themes directory; the mail window keeps the GTK theme");
 	update_accent (theme);
 	update_fonts (theme);
+	load_provider (theme->bridge, NULL, named_color_bridge);
 
+	gtk_style_context_add_provider_for_screen (screen, GTK_STYLE_PROVIDER (theme->bridge),
+		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 	gtk_style_context_add_provider_for_screen (screen, GTK_STYLE_PROVIDER (theme->palette),
 		GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 	gtk_style_context_add_provider_for_screen (screen, GTK_STYLE_PROVIDER (theme->base),

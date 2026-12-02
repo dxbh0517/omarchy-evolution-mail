@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 02:13:07 -0500
+Subject: [PATCH] e-util: fixed-width ECellHbox children and relative ECellDate
+
+ECellHbox: a negative child size is a fixed width in pixels; the other
+children share what is left by percentage. Its event handler now picks
+the child under the pointer by x and passes child-relative coordinates;
+it compared y against widths before, which sent clicks to the wrong child.
+
+ECellDate: e_cell_date_set_relative() shows dates the way phone mail apps
+do: the time today, Yesterday, the weekday within a week, May 21 within a
+year, the short date before. e_cell_date_format_relative() is the pure
+formatter, for tests.
+
+Upstream-Status: Pending [general improvements, worth proposing upstream]
+Covers: DESIGN.md A4 (rows match the mockups)
+Patch-Name: e-util-hbox-fixed-widths-relative-date
+---
+ src/e-util/e-cell-date.c |  84 ++++++++++++++++++++++++++++++
+ src/e-util/e-cell-date.h |   4 ++
+ src/e-util/e-cell-hbox.c | 110 ++++++++++++++++++++++++++++++---------
+ 3 files changed, 172 insertions(+), 26 deletions(-)
+
+diff --git a/src/e-util/e-cell-date.c b/src/e-util/e-cell-date.c
+index 7e030e41169f1169c4f160e4b7463224e09ed8e8..4108c08b64d812fd8d6909ee61035c2b69bb91a2 100644
+--- a/src/e-util/e-cell-date.c
++++ b/src/e-util/e-cell-date.c
+@@ -14,6 +14,7 @@
+ #include <string.h>
+ 
+ #include <glib/gi18n.h>
++#include <langinfo.h>
+ 
+ #include "e-datetime-format.h"
+ #include "e-unicode.h"
+@@ -112,6 +113,86 @@ e_cell_date_set_format_component (ECellDate *ecd,
+ 		g_strdup (fmt_component), g_free);
+ }
+ 
++/**
++ * e_cell_date_set_relative:
++ * @ecd: an #ECellDate
++ * @relative: whether to show dates relative to today
++ *
++ * In relative mode the cell shows what phone mail apps show: the time for
++ * today, "Yesterday", the weekday within the last week, the day and month
++ * within the last year, and the short date before that.
++ **/
++void
++e_cell_date_set_relative (ECellDate *ecd,
++			  gboolean relative)
++{
++	g_return_if_fail (E_IS_CELL_DATE (ecd));
++
++	g_object_set_data (G_OBJECT (ecd), "relative", GINT_TO_POINTER (relative ? 1 : 0));
++}
++
++/**
++ * e_cell_date_format_relative:
++ * @value: the date, seconds since the epoch
++ * @now: the current time, seconds since the epoch
++ *
++ * Returns: (transfer full): @value as described in e_cell_date_set_relative(),
++ *   in local time
++ **/
++gchar *
++e_cell_date_format_relative (gint64 value,
++			     gint64 now)
++{
++	GDateTime *dt, *today_dt;
++	GDate value_date, today_date;
++	gint days;
++	gchar *res;
++
++	dt = g_date_time_new_from_unix_local (value);
++	today_dt = g_date_time_new_from_unix_local (now);
++	if (!dt || !today_dt) {
++		g_clear_pointer (&dt, g_date_time_unref);
++		g_clear_pointer (&today_dt, g_date_time_unref);
++		return g_strdup (_("?"));
++	}
++
++	/* Calendar days from the message's local date to today's; DST days
++	 * of 23 or 25 hours do not matter. Negative means the future. */
++	g_date_clear (&value_date, 1);
++	g_date_set_dmy (&value_date, g_date_time_get_day_of_month (dt),
++		(GDateMonth) g_date_time_get_month (dt), g_date_time_get_year (dt));
++	g_date_clear (&today_date, 1);
++	g_date_set_dmy (&today_date, g_date_time_get_day_of_month (today_dt),
++		(GDateMonth) g_date_time_get_month (today_dt), g_date_time_get_year (today_dt));
++	days = g_date_days_between (&value_date, &today_date);
++
++	if (days == 0) {
++		const gchar *t_fmt = nl_langinfo (T_FMT);
++		/* The locale's own clock: en_US has %r (12-hour); en_GB, ja_JP
++		 * and C use a 24-hour T_FMT even when they define AM/PM. */
++		gboolean twelve_hour = t_fmt && (strstr (t_fmt, "%r") || strstr (t_fmt, "%I") ||
++			strstr (t_fmt, "%l") || strstr (t_fmt, "%p"));
++
++		/* "%-I", not "%l": GLib pads %l with U+2007, which g_strchug keeps. */
++		res = g_date_time_format (dt, twelve_hour ? "%-I:%M %p" : "%H:%M");
++	} else if (days == 1) {
++		res = g_strdup (_("Yesterday"));
++	} else if (days > 1 && days < 7) {
++		res = g_date_time_format (dt, "%a");
++	} else if (days > 0 && days < 365) {
++		/* Translators: short day and month in the message list, e.g. "May 21" */
++		res = g_date_time_format (dt, C_("relative-date", "%b %-d"));
++	} else {
++		/* Older than a year, or in the future beyond today. */
++		res = g_date_time_format (dt, "%x");
++	}
++
++	g_date_time_unref (dt);
++	g_date_time_unref (today_dt);
++
++	return res ? res : g_strdup (_("?"));
++}
++
+ gchar *
+ e_cell_date_value_to_text (ECellDate *ecd,
+ 			   gint64 value,
+@@ -122,6 +203,9 @@ e_cell_date_value_to_text (ECellDate *ecd,
+ 	if (value == 0)
+ 		return g_strdup (_("?"));
+ 
++	if (!date_only && GPOINTER_TO_INT (g_object_get_data ((GObject *) ecd, "relative")))
++		return e_cell_date_format_relative (value, g_get_real_time () / G_USEC_PER_SEC);
++
+ 	fmt_component = g_object_get_data ((GObject *) ecd, "fmt-component");
+ 	if (!fmt_component || !*fmt_component)
+ 		fmt_component = "Default";
+diff --git a/src/e-util/e-cell-date.h b/src/e-util/e-cell-date.h
+index 4ce1759d00da23074e823da5b324cc80e56c78e8..921d49c7a8d9a9b4a538f1434503b94d93d30f90 100644
+--- a/src/e-util/e-cell-date.h
++++ b/src/e-util/e-cell-date.h
+@@ -57,6 +57,10 @@ gchar *		e_cell_date_value_to_text	(ECellDate *ecd,
+ gchar *		e_cell_date_tm_to_text		(ECellDate *ecd,
+ 						 struct tm *tm_time,
+ 						 gboolean date_only);
++void		e_cell_date_set_relative	(ECellDate *ecd,
++						 gboolean relative);
++gchar *		e_cell_date_format_relative	(gint64 value,
++						 gint64 now);
+ G_END_DECLS
+ 
+ #endif /* E_CELL_DATE_H */
+diff --git a/src/e-util/e-cell-hbox.c b/src/e-util/e-cell-hbox.c
+index 86494252028cee5a07f3a02f76dbb8e9104dddd2..335662dc6390657fa2556fd895ca58e59280feb3 100644
+--- a/src/e-util/e-cell-hbox.c
++++ b/src/e-util/e-cell-hbox.c
+@@ -118,6 +118,39 @@ ecv_unrealize (ECellView *ecv)
+ /*
+  * ECell::draw method
+  */
++/* Child widths for ALLOTTED pixels. A negative size is a fixed width in
++ * pixels; the others share what is left, by percentage. */
++static void
++ecv_child_widths (ECellHboxView *hbox_view,
++                  gint allotted,
++                  gint *widths)
++{
++	gint fixed = 0, rest, i;
++
++	for (i = 0; i < hbox_view->subcell_view_count; i++) {
++		if (hbox_view->def_size_cols[i] < 0)
++			fixed += -hbox_view->def_size_cols[i];
++	}
++
++	rest = MAX (allotted - fixed, 0);
++
++	for (i = 0; i < hbox_view->subcell_view_count; i++) {
++		gint size = hbox_view->def_size_cols[i];
++
++		widths[i] = size < 0 ? -size : rest * size / 100;
++	}
++}
++
++static gint
++ecv_allotted_width (ECellView *ecell_view,
++                    gint view_col)
++{
++	ETableItem *eti = E_TABLE_ITEM (ecell_view->e_table_item_view);
++	ETableCol *ecol = eti && eti->header ? e_table_header_get_column (eti->header, view_col) : NULL;
++
++	return ecol ? ecol->width : 0;
++}
++
+ static void
+ ecv_draw (ECellView *ecell_view,
+           cairo_t *cr,
+@@ -131,27 +164,23 @@ ecv_draw (ECellView *ecell_view,
+           gint y2)
+ {
+ 	ECellHboxView *hbox_view = (ECellHboxView *) ecell_view;
+-
+ 	gint subcell_offset = 0;
++	gint *widths;
+ 	gint i;
+-	gint allotted_width = x2 - x1;
++
++	widths = g_newa (gint, MAX (hbox_view->subcell_view_count, 1));
++	ecv_child_widths (hbox_view, x2 - x1, widths);
+ 
+ 	for (i = 0; i < hbox_view->subcell_view_count; i++) {
+ 		/* Now cause our subcells to draw their contents,
+ 		 * shifted by subcell_offset pixels */
+-		gint width = allotted_width * hbox_view->def_size_cols[i] / 100;
+-			/* e_cell_max_width_by_row (hbox_view->subcell_views[i], hbox_view->model_cols[i], view_col, row);
+-		if (width < hbox_view->def_size_cols[i])
+-			width = hbox_view->def_size_cols[i];
+-		printf ("width of %d %d of %d\n", width,hbox_view->def_size_cols[i], allotted_width); */
+-
+ 		e_cell_draw (
+ 			hbox_view->subcell_views[i], cr,
+ 			hbox_view->model_cols[i], view_col, row, flags,
+-			x1 + subcell_offset , y1,
+-			x1 + subcell_offset + width, y2);
++			x1 + subcell_offset, y1,
++			x1 + subcell_offset + widths[i], y2);
+ 
+-		subcell_offset += width; /* e_cell_max_width_by_row (hbox_view->subcell_views[i], hbox_view->model_cols[i], view_col, row); */
++		subcell_offset += widths[i];
+ 	}
+ }
+ 
+@@ -168,7 +197,8 @@ ecv_event (ECellView *ecell_view,
+            ECellActions *actions)
+ {
+ 	ECellHboxView *hbox_view = (ECellHboxView *) ecell_view;
+-	gint y = 0;
++	gdouble event_x = 0, event_y = 0;
++	gint *widths;
+ 	gint i;
+ 	gint subcell_offset = 0;
+ 
+@@ -177,24 +207,42 @@ ecv_event (ECellView *ecell_view,
+ 	case GDK_BUTTON_RELEASE:
+ 	case GDK_2BUTTON_PRESS:
+ 	case GDK_3BUTTON_PRESS:
+-	case GDK_MOTION_NOTIFY: {
+-		gdouble event_cx = 0, event_cy = 0;
+-		gdk_event_get_coords (event, &event_cx, &event_cy);
+-		y = event_cy;
++	case GDK_MOTION_NOTIFY:
++		gdk_event_get_coords (event, &event_x, &event_y);
+ 		break;
+-	}
+ 	default:
+-		/* nada */
+-		break;
++		/* Not positional (keys, focus): offer it to each child in turn,
++		 * so a decorative first child cannot swallow the arrow keys
++		 * that expand threads. */
++		for (i = 0; i < hbox_view->subcell_view_count; i++) {
++			gint res = e_cell_event (hbox_view->subcell_views[i], event, hbox_view->model_cols[i], view_col, row, flags, actions);
++
++			if (res)
++				return res;
++		}
++		return 0;
+ 	}
+ 
++	widths = g_newa (gint, MAX (hbox_view->subcell_view_count, 1));
++	ecv_child_widths (hbox_view, ecv_allotted_width (ecell_view, view_col), widths);
++
++	/* Cell coordinates are relative to the cell; pick the child under x
++	 * and hand it coordinates relative to that child. */
+ 	for (i = 0; i < hbox_view->subcell_view_count; i++) {
+-		gint width = e_cell_max_width_by_row (hbox_view->subcell_views[i], hbox_view->model_cols[i], view_col, row);
+-		if (width < hbox_view->def_size_cols[i])
+-			width = hbox_view->def_size_cols[i];
+-		if (y < subcell_offset + width)
+-			return e_cell_event (hbox_view->subcell_views[i], event, hbox_view->model_cols[i], view_col, row, flags, actions);
+-		subcell_offset += width;
++		if (event_x < subcell_offset + widths[i] || i == hbox_view->subcell_view_count - 1) {
++			GdkEvent *copy = gdk_event_copy (event);
++			gint res;
++
++			if (copy->type == GDK_MOTION_NOTIFY)
++				copy->motion.x -= subcell_offset;
++			else
++				copy->button.x -= subcell_offset;
++
++			res = e_cell_event (hbox_view->subcell_views[i], copy, hbox_view->model_cols[i], view_col, row, flags, actions);
++			gdk_event_free (copy);
++			return res;
++		}
++		subcell_offset += widths[i];
+ 	}
+ 	return 0;
+ }
+@@ -234,7 +282,9 @@ ecv_max_width (ECellView *ecell_view,
+ 	for (i = 0; i < hbox_view->subcell_view_count; i++) {
+ 		gint cell_width = e_cell_max_width (hbox_view->subcell_views[i], hbox_view->model_cols[i], view_col);
+ 
+-		if (cell_width < hbox_view->def_size_cols[i])
++		if (hbox_view->def_size_cols[i] < 0)
++			cell_width = -hbox_view->def_size_cols[i];
++		else if (cell_width < hbox_view->def_size_cols[i])
+ 			cell_width = hbox_view->def_size_cols[i];
+ 		width += cell_width;
+ 	}
+@@ -311,6 +361,14 @@ e_cell_hbox_new (void)
+ 	return g_object_new (E_TYPE_CELL_HBOX, NULL);
+ }
+ 
++/**
++ * e_cell_hbox_append:
++ * @hbox: an #ECellHbox
++ * @subcell: the child cell
++ * @model_col: model column the child reads
++ * @size: percentage of the width left after fixed children, or, when
++ *   negative, a fixed width of -@size pixels
++ **/
+ void
+ e_cell_hbox_append (ECellHbox *hbox,
+                     ECell *subcell,

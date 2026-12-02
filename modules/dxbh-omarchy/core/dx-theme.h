@@ -12,7 +12,7 @@
 
 G_BEGIN_DECLS
 
-#define DX_THEME_NAMES "daylight", "nightfall", "graphite", "sandstone"
+#define DX_THEME_NAMES "daylight", "nightfall", "harbor", "ink-bone", "signal"
 
 /* Palette for GSettings @theme ("auto" or a palette name) and the mirrored
  * desktop @color_scheme. Unknown names fall back like "auto". Static. */
@@ -43,6 +43,8 @@ const gchar *	dx_theme_get_active		(DxTheme *theme);
 const gchar *	dx_theme_get_themes_dir		(DxTheme *theme);
 /* Accent CSS currently loaded (NULL when the theme accent is used). */
 const gchar *	dx_theme_get_accent_css		(DxTheme *theme);
+gboolean	dx_theme_palette_is_dark	(DxTheme *theme);
+const gchar *	dx_theme_get_named_color_bridge	(void);
 /* Install the providers on @screen (once). */
 void		dx_theme_attach_screen		(DxTheme *theme,
 						 GdkScreen *screen);

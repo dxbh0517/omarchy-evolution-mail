@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Tue, 1 Dec 2026 12:37:00 -0500
+Subject: [PATCH] message-list: semibold senders, row dividers, cleaner
+ previews
+
+Senders are semibold on read rows and bold on unread ones; the
+three-line view draws a hairline between rows; previews drop URLs,
+markdown links and a leading copy of the subject; rows without a
+preview collapse to two lines.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A4 (three-line rows)
+Patch-Name: message-list-row-polish
+---
+ src/mail/message-list.c | 206 ++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 197 insertions(+), 9 deletions(-)
+
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 96a53492cd6216148b3e8d230e40d138719d12d5..51e8afc528eeffadc9aaa78baf62785703050545 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -116,6 +116,7 @@ struct _MessageListPrivate {
+ 	const gchar *oldest_unread_uid;
+ 
+ 	GSettings *mail_settings;
++	gboolean three_line; /* rows use the three-line composite cell */
+ 	gchar **re_prefixes;
+ 	gchar **re_separators;
+ 	GMutex re_prefixes_lock;
+@@ -1801,34 +1802,142 @@ get_trimmed_subject (CamelMessageInfo *info,
+ 	return subject;
+ }
+ 
++static gboolean
++ml_preview_is_url_at (const gchar *p)
++{
++	return g_ascii_strncasecmp (p, "http://", 7) == 0 ||
++		g_ascii_strncasecmp (p, "https://", 8) == 0 ||
++		g_ascii_strncasecmp (p, "www.", 4) == 0;
++}
++
++/* Returns where @text continues after a leading @prefix, compared without
++ * case and with any run of white space matching any other, or NULL when
++ * @text does not start with the whole of @prefix as words. */
++static const gchar *
++ml_preview_skip_prefix (const gchar *text,
++			const gchar *prefix)
++{
++	const gchar *t = text, *p = prefix;
++	gunichar last = 0;
++
++	while (*p && g_unichar_isspace (g_utf8_get_char (p)))
++		p = g_utf8_next_char (p);
++
++	if (!*p)
++		return NULL;
++
++	while (*p) {
++		gunichar pc = g_utf8_get_char (p);
++
++		if (g_unichar_isspace (pc)) {
++			while (*p && g_unichar_isspace (g_utf8_get_char (p)))
++				p = g_utf8_next_char (p);
++			if (!*p)
++				break;
++			if (!*t || !g_unichar_isspace (g_utf8_get_char (t)))
++				return NULL;
++			while (*t && g_unichar_isspace (g_utf8_get_char (t)))
++				t = g_utf8_next_char (t);
++			continue;
++		}
++
++		if (!*t || g_unichar_tolower (g_utf8_get_char (t)) != g_unichar_tolower (pc))
++			return NULL;
++
++		last = pc;
++		t = g_utf8_next_char (t);
++		p = g_utf8_next_char (p);
++	}
++
++	/* A subject "Plan" must not eat the start of "Plans ..." */
++	if (*t && g_unichar_isalnum (last) && g_unichar_isalnum (g_utf8_get_char (t)))
++		return NULL;
++
++	return t;
++}
++
+ /* Some senders put HTML in the text/plain part, so the stored body preview
+- * can start with markup. Drop complete <...> tags and fold runs of
+- * whitespace: a row shows words, never markup. Returns a new string. */
++ * can start with markup. Drop complete <...> tags, web addresses and the
++ * address half of "[text](address)" links, and fold runs of white space:
++ * a row shows words, never markup. A preview that only repeats @subject
++ * is dropped, and one that starts with it loses that part.
++ * Returns a new string, or NULL when nothing is left. */
+ static gchar *
+-message_list_clean_preview (const gchar *preview)
++message_list_clean_preview (const gchar *preview,
++			    const gchar *subject)
+ {
+ 	GString *out;
+-	const gchar *p;
++	const gchar *p, *rest;
++	const gchar *link_close = NULL, *link_end = NULL;
+ 	gboolean space = FALSE;
++	gunichar prev = 0;
+ 
+ 	if (!preview || !*preview)
+ 		return NULL;
+ 
+ 	out = g_string_sized_new (strlen (preview));
+ 
+-	for (p = preview; *p; p = g_utf8_next_char (p)) {
++	p = preview;
++	while (*p) {
+ 		gunichar c = g_utf8_get_char (p);
+ 
++		/* The "](address)" tail of a markdown link. */
++		if (p == link_close) {
++			p = link_end + 1;
++			link_close = link_end = NULL;
++			continue;
++		}
++
+ 		if (c == '<') {
+ 			const gchar *end = strchr (p, '>');
+ 
+ 			if (end) {
+-				p = end;
++				p = end + 1;
++				space = TRUE;
++				prev = ' ';
++				continue;
++			}
++		}
++
++		/* "[text](address)" keeps the text only. */
++		if (c == '[' && !link_close) {
++			const gchar *close = strchr (p + 1, ']');
++
++			if (close && close[1] == '(') {
++				const gchar *end = strchr (close + 2, ')');
++
++				if (end) {
++					link_close = close;
++					link_end = end;
++					p++;
++					continue;
++				}
++			}
++		}
++
++		/* "(https://...)" and "[https://...]" go as a whole. */
++		if ((c == '(' || c == '[') && ml_preview_is_url_at (p + 1)) {
++			const gchar *end = strchr (p + 1, c == '(' ? ')' : ']');
++
++			if (end && (!link_close || end < link_close)) {
++				p = end + 1;
+ 				space = TRUE;
++				prev = ' ';
+ 				continue;
+ 			}
+ 		}
+ 
++		if (!g_unichar_isalnum (prev) && ml_preview_is_url_at (p)) {
++			while (*p && !g_unichar_isspace (g_utf8_get_char (p)) && p != link_close)
++				p = g_utf8_next_char (p);
++			space = TRUE;
++			prev = ' ';
++			continue;
++		}
++
++		prev = c;
++		p = g_utf8_next_char (p);
++
+ 		if (g_unichar_isspace (c)) {
+ 			space = TRUE;
+ 			continue;
+@@ -1840,6 +1949,15 @@ message_list_clean_preview (const gchar *preview)
+ 		g_string_append_unichar (out, c);
+ 	}
+ 
++	/* Drop a leading copy of the subject and the punctuation after it. */
++	rest = subject ? ml_preview_skip_prefix (out->str, subject) : NULL;
++	if (rest) {
++		while (*rest && (g_unichar_isspace (g_utf8_get_char (rest)) ||
++		       g_unichar_ispunct (g_utf8_get_char (rest))))
++			rest = g_utf8_next_char (rest);
++		g_string_erase (out, 0, rest - out->str);
++	}
++
+ 	if (!out->len) {
+ 		g_string_free (out, TRUE);
+ 		return NULL;
+@@ -2249,11 +2367,28 @@ ml_tree_value_at_ex (ETreeModel *etm,
+ 		return NULL;
+ 	}
+ 	case COL_BODY_PREVIEW: {
+-		return message_list_clean_preview (camel_message_info_get_preview (msg_info));
++		gchar *preview;
++
++		preview = message_list_clean_preview (camel_message_info_get_preview (msg_info),
++			camel_message_info_get_subject (msg_info));
++
++		/* "Re: Plans" against a preview starting "Plans ..." */
++		if (preview) {
++			const gchar *trimmed = get_trimmed_subject (msg_info, message_list);
++
++			if (trimmed && trimmed != camel_message_info_get_subject (msg_info)) {
++				gchar *tmp = preview;
++
++				preview = message_list_clean_preview (tmp, trimmed);
++				g_free (tmp);
++			}
++		}
++
++		return preview;
+ 	}
+ 	case COL_SUBJECT_WITH_BODY_PREVIEW: {
+ 		const gchar *subject = camel_message_info_get_subject (msg_info);
+-		g_autofree gchar *preview = message_list_clean_preview (camel_message_info_get_preview (msg_info));
++		g_autofree gchar *preview = message_list_clean_preview (camel_message_info_get_preview (msg_info), subject);
+ 
+ 		if (!subject)
+ 			subject = "";
+@@ -2386,6 +2521,11 @@ create_three_line_composite_cell (gint col)
+ 		"italic-column", COL_ITALIC,
+ 		NULL);
+ 
++	/* Every sender is semibold, unread ones bold; a row without a body
++	 * preview ends after its subject instead of a blank third line. */
++	e_cell_text_set_base_weight (E_CELL_TEXT (cell_from), PANGO_WEIGHT_SEMIBOLD);
++	e_cell_text_set_collapse_empty (E_CELL_TEXT (cell_preview), TRUE);
++
+ 	/* Negative sizes are fixed pixels: the clip and date keep their
+ 	 * width and the sender takes the rest at any list width. */
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_from, col, 100);
+@@ -2738,7 +2878,9 @@ message_list_setup_etree (MessageList *message_list)
+ 
+ 		item = e_tree_get_item (E_TREE (message_list));
+ 
+-		g_object_set (message_list, "uniform-row-height", TRUE, NULL);
++		/* Three-line rows lose their preview line when there is no
++		 * preview, so their heights differ. */
++		g_object_set (message_list, "uniform-row-height", !message_list->priv->three_line, NULL);
+ 		g_object_set_data (
+ 			G_OBJECT (((GnomeCanvasItem *) item)->canvas),
+ 			"freeze-cursor", &data);
+@@ -4670,6 +4812,46 @@ message_list_init (MessageList *message_list)
+ 		G_CALLBACK (message_list_header_click_can_sort_cb), NULL);
+ }
+ 
++/* The three-line rows of the vertical view are parted by hairlines in the
++ * theme's separator colour; other views keep the grid off. */
++static void
++message_list_state_change_cb (ETree *tree,
++			      gpointer user_data)
++{
++	MessageList *message_list = MESSAGE_LIST (tree);
++	ETableItem *item;
++	gboolean draw_grid = FALSE, current = FALSE;
++
++	item = e_tree_get_item (tree);
++
++	if (message_list->priv->three_line && item && item->header) {
++		gint ii, count = e_table_header_count (item->header);
++
++		for (ii = 0; ii < count && !draw_grid; ii++) {
++			ETableCol *ecol = e_table_header_get_column (item->header, ii);
++
++			draw_grid = ecol && ecol->spec &&
++				(ecol->spec->model_col == COL_MIXED_SENDER ||
++				 ecol->spec->model_col == COL_MIXED_RECIPIENTS);
++		}
++	}
++
++	/* ETree has no getter for it; its item carries the flag. */
++	current = item && item->horizontal_draw_grid;
++
++	if (item && !current == !draw_grid)
++		return;
++
++	g_object_set (tree, "horizontal-draw-grid", draw_grid, NULL);
++
++	/* Each row grows by the line, so the height changes too. */
++	if (item) {
++		item->needs_compute_height = 1;
++		e_canvas_item_request_reflow (GNOME_CANVAS_ITEM (item));
++		gnome_canvas_item_request_update (GNOME_CANVAS_ITEM (item));
++	}
++}
++
+ static void
+ message_list_construct (MessageList *message_list)
+ {
+@@ -4684,6 +4866,7 @@ message_list_construct (MessageList *message_list)
+ 	/*
+ 	 * The etree
+ 	 */
++	message_list->priv->three_line = g_settings_get_boolean (message_list->priv->mail_settings, "message-list-three-line");
+ 	message_list->extras = message_list_create_extras (message_list->priv->mail_settings);
+ 
+ 	etspecfile = g_build_filename (
+@@ -4718,6 +4901,11 @@ message_list_construct (MessageList *message_list)
+ 		adapter, "model_row_changed",
+ 		G_CALLBACK (on_model_row_changed), message_list);
+ 
++	g_signal_connect (
++		message_list, "state_change",
++		G_CALLBACK (message_list_state_change_cb), NULL);
++	message_list_state_change_cb (E_TREE (message_list), NULL);
++
+ 	g_signal_connect (
+ 		message_list, "cursor_activated",
+ 		G_CALLBACK (on_cursor_activated_cmd), message_list);

@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:13:12 -0500
+Subject: [PATCH] message-list: unread dot and star marks drawn in cairo
+
+Rows read [dot][avatar][three lines][star], as in the mockups. A new
+ECellMark draws an 8 px dot (unread: dx_unread; read: dx_text_secondary
+at 35%) or a 14 px star (flagged: filled dx_flag; else an outline), with
+colours looked up from the theme, so no icon has to be installed. The
+star keeps the stock Flagged column's click-to-toggle.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (message rows match the mockups)
+Patch-Name: message-list-dot-star-marks
+---
+ src/e-util/e-cell-avatar.c | 147 +++++++++++++++++++++++++++++++++++++
+ src/e-util/e-cell-avatar.h |  25 +++++++
+ src/mail/message-list.c    |  40 ++++------
+ 3 files changed, 186 insertions(+), 26 deletions(-)
+
+diff --git a/src/e-util/e-cell-avatar.c b/src/e-util/e-cell-avatar.c
+index ee5fa0b30f3326bf8200bde03fb7502de62fa419..3b0785a780c51cbd88139de7fe5a977d24725882 100644
+--- a/src/e-util/e-cell-avatar.c
++++ b/src/e-util/e-cell-avatar.c
+@@ -11,11 +11,13 @@
+ 
+ #include "evolution-config.h"
+ 
++#include <math.h>
+ #include <string.h>
+ #include <gtk/gtk.h>
+ #include <libgnomecanvas/libgnomecanvas.h>
+ 
+ #include "e-cell-avatar.h"
++#include "e-misc-utils.h"
+ #include "e-table-item.h"
+ 
+ struct _ECellAvatar {
+@@ -314,3 +316,148 @@ e_cell_avatar_new (gint diameter)
+ 
+ 	return E_CELL (self);
+ }
++
++/* ECellMark: the unread dot and the flag star of a message row. */
++
++struct _ECellMark {
++	ECell parent;
++	ECellMarkShape shape;
++	gint size;
++};
++
++G_DEFINE_TYPE (ECellMark, e_cell_mark, E_TYPE_CELL)
++
++static void
++mark_star_path (cairo_t *cr,
++		gdouble cx,
++		gdouble cy,
++		gdouble outer)
++{
++	gint ii;
++
++	for (ii = 0; ii < 10; ii++) {
++		gdouble angle = -G_PI / 2.0 + ii * G_PI / 5.0;
++		gdouble radius = (ii % 2) ? outer * 0.45 : outer;
++
++		cairo_line_to (cr, cx + radius * cos (angle), cy + radius * sin (angle));
++	}
++
++	cairo_close_path (cr);
++}
++
++static void
++mark_draw (ECellView *ecell_view,
++	   cairo_t *cr,
++	   gint model_col,
++	   gint view_col,
++	   gint row,
++	   ECellFlags flags,
++	   gint x1,
++	   gint y1,
++	   gint x2,
++	   gint y2)
++{
++	ECellAvatarView *view = (ECellAvatarView *) ecell_view;
++	ECellMark *mark = E_CELL_MARK (ecell_view->ecell);
++	GtkWidget *widget = GTK_WIDGET (view->canvas);
++	gboolean on;
++	gdouble cx, cy, size;
++	GdkRGBA rgba;
++
++	size = MIN (mark->size, MIN (x2 - x1, y2 - y1));
++	if (size < 4)
++		return;
++
++	on = GPOINTER_TO_INT (e_table_model_value_at (ecell_view->e_table_model, model_col, row)) != 0;
++	cx = x1 + (x2 - x1) / 2.0;
++	cy = y1 + (y2 - y1) / 2.0;
++
++	if (on && mark->shape == E_CELL_MARK_DOT)
++		e_utils_get_theme_color (widget, "dx_unread,dx_accent,theme_selected_bg_color", "#3584e4", &rgba);
++	else if (on)
++		e_utils_get_theme_color (widget, "dx_flag,dx_unread,theme_selected_bg_color", "#e5a50a", &rgba);
++	else {
++		e_utils_get_theme_color (widget, "dx_text_secondary,theme_unfocused_fg_color,theme_fg_color", "#808080", &rgba);
++		rgba.alpha *= mark->shape == E_CELL_MARK_DOT ? 0.35 : 0.7;
++	}
++
++	cairo_save (cr);
++	cairo_new_path (cr);
++	gdk_cairo_set_source_rgba (cr, &rgba);
++
++	if (mark->shape == E_CELL_MARK_DOT) {
++		cairo_arc (cr, cx, cy, size / 2.0, 0, 2 * G_PI);
++		cairo_fill (cr);
++	} else {
++		/* Keep the outline's stroke inside the box. */
++		mark_star_path (cr, cx, cy + size * 0.05, size / 2.0 - 1.0);
++		if (on) {
++			cairo_fill (cr);
++		} else {
++			cairo_set_line_width (cr, 1.4);
++			cairo_set_line_join (cr, CAIRO_LINE_JOIN_ROUND);
++			cairo_stroke (cr);
++		}
++	}
++
++	cairo_restore (cr);
++}
++
++static gint
++mark_height (ECellView *ecell_view,
++	     gint model_col,
++	     gint view_col,
++	     gint row)
++{
++	return E_CELL_MARK (ecell_view->ecell)->size + 4;
++}
++
++static gint
++mark_max_width (ECellView *ecell_view,
++		gint model_col,
++		gint view_col)
++{
++	return E_CELL_MARK (ecell_view->ecell)->size + 8;
++}
++
++static void
++e_cell_mark_class_init (ECellMarkClass *klass)
++{
++	ECellClass *ecc = E_CELL_CLASS (klass);
++
++	ecc->new_view = avatar_new_view;
++	ecc->kill_view = avatar_kill_view;
++	ecc->draw = mark_draw;
++	/* Not handled here: a click reaches the table's "click" signal, which
++	 * the message list uses to toggle the flag, as with ECellToggle. */
++	ecc->event = avatar_event;
++	ecc->height = mark_height;
++	ecc->max_width = mark_max_width;
++}
++
++static void
++e_cell_mark_init (ECellMark *self)
++{
++	self->shape = E_CELL_MARK_DOT;
++	self->size = 8;
++}
++
++/**
++ * e_cell_mark_new:
++ * @shape: an #ECellMarkShape
++ * @size: the mark's size in pixels
++ *
++ * Returns: (transfer full): a cell drawing a dot or a star whose look
++ *    follows the boolean value of its model column
++ **/
++ECell *
++e_cell_mark_new (ECellMarkShape shape,
++		 gint size)
++{
++	ECellMark *self = g_object_new (E_TYPE_CELL_MARK, NULL);
++
++	self->shape = shape;
++	self->size = MAX (size, 4);
++
++	return E_CELL (self);
++}
+diff --git a/src/e-util/e-cell-avatar.h b/src/e-util/e-cell-avatar.h
+index d190fd37a6533397d1ecc464886564f86e073be8..471f2c86461c84fb3de9d7270cfb6e3ca02e6dda 100644
+--- a/src/e-util/e-cell-avatar.h
++++ b/src/e-util/e-cell-avatar.h
+@@ -42,6 +42,31 @@ GtkWidget *	e_avatar_widget_new		(gint diameter);
+ void		e_avatar_widget_set_name		(GtkWidget *widget,
+ 						 const gchar *name);
+ 
++/* ECellMark: a small cairo-drawn state mark for a row (no icon theme
++ * needed). The model value is read as a boolean: a dot is the accent
++ * colour when TRUE (unread) and a dim neutral when FALSE; a star is filled
++ * when TRUE (flagged) and an outline when FALSE. */
++#define E_TYPE_CELL_MARK (e_cell_mark_get_type ())
++#define E_CELL_MARK(obj) (G_TYPE_CHECK_INSTANCE_CAST ((obj), E_TYPE_CELL_MARK, ECellMark))
++#define E_IS_CELL_MARK(obj) (G_TYPE_CHECK_INSTANCE_TYPE ((obj), E_TYPE_CELL_MARK))
++
++typedef enum {
++	E_CELL_MARK_DOT,
++	E_CELL_MARK_STAR
++} ECellMarkShape;
++
++typedef struct _ECellMark ECellMark;
++typedef struct _ECellMarkClass ECellMarkClass;
++
++struct _ECellMarkClass {
++	ECellClass parent_class;
++};
++
++GType		e_cell_mark_get_type		(void) G_GNUC_CONST;
++
++ECell *		e_cell_mark_new			(ECellMarkShape shape,
++						 gint size);
++
+ G_END_DECLS
+ 
+ #endif /* E_CELL_AVATAR_H */
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index efb82f5cda2c90c7186c156a6027b52f4eac8102..adfdeb01c0c035385496ffb79577a5c93fbd6783 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -362,11 +362,6 @@ static const gchar *attachment_icons[] = {
+ 	"mail-mark-junk"
+ };
+ 
+-static const gchar *flagged_icons[] = {
+-	NULL,  /* empty icon */
+-	"emblem-important"
+-};
+-
+ static const gchar *followup_icons[] = {
+ 	NULL,  /* empty icon */
+ 	"stock_mail-flag-for-followup",
+@@ -2335,28 +2330,22 @@ filter_date (const gint64 *pdate)
+ }
+ 
+ /* Three-line composite cell for the vertical (side-by-side) layout:
+- *   [unread dot] sender ............ [attachment] date
+- *                subject (threaded)
+- *                body preview, one line
+- * The unread dot sits in a fixed leading margin so names stay aligned. */
++ *   [dot] [avatar] sender ............ [attachment] date
++ *                  subject (threaded)
++ *                  body preview, one line
++ * The dot (accent when unread, dim when read) and the avatar sit in fixed
++ * leading margins so names stay aligned; the Flagged column with its star
++ * follows this column in the vertical view. */
+ static ECell *
+ create_three_line_composite_cell (gint col)
+ {
+-	static const gchar *unread_icons[] = {
+-		NULL,			/* read: empty margin */
+-		"mail-unread-symbolic"	/* unread */
+-	};
+ 	ECell *cell_vbox, *cell_hbox, *cell_unread, *cell_from, *cell_attach, *cell_date;
+ 	ECell *cell_subject, *cell_preview, *cell_tree, *cell_row, *cell_avatar;
+ 
+-	/* Prefer the distribution's dot icon when the theme ships one. */
+-	if (gtk_icon_theme_has_icon (gtk_icon_theme_get_default (), "dx-mail-unread-symbolic"))
+-		unread_icons[1] = "dx-mail-unread-symbolic";
+-
+ 	cell_vbox = e_cell_vbox_new ();
+ 	cell_hbox = e_cell_hbox_new ();
+ 
+-	cell_unread = e_cell_toggle_new (unread_icons, G_N_ELEMENTS (unread_icons));
++	cell_unread = e_cell_mark_new (E_CELL_MARK_DOT, 8);
+ 	cell_attach = e_cell_toggle_new (attachment_icons, G_N_ELEMENTS (attachment_icons));
+ 
+ 	cell_from = e_cell_text_new (NULL, GTK_JUSTIFY_LEFT);
+@@ -2390,9 +2379,8 @@ create_three_line_composite_cell (gint col)
+ 		"italic-column", COL_ITALIC,
+ 		NULL);
+ 
+-	/* Negative sizes are fixed pixels: the dot, clip and date keep their
++	/* Negative sizes are fixed pixels: the clip and date keep their
+ 	 * width and the sender takes the rest at any list width. */
+-	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_unread, COL_UNREAD, -14);
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_from, col, 100);
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_attach, COL_ATTACHMENT, -18);
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_hbox), cell_date, COL_SENT, -92);
+@@ -2410,9 +2398,10 @@ create_three_line_composite_cell (gint col)
+ 	e_cell_vbox_append (E_CELL_VBOX (cell_vbox), cell_tree, COL_BODY_PREVIEW);
+ 	g_object_unref (cell_tree);
+ 
+-	/* Sender initial on the left, spanning the three lines. */
++	/* Read state dot, then the sender initial, spanning the three lines. */
+ 	cell_row = e_cell_hbox_new ();
+ 	cell_avatar = e_cell_avatar_new (34);
++	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_unread, COL_UNREAD, -16);
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_avatar, col, -46);
+ 	e_cell_hbox_append (E_CELL_HBOX (cell_row), cell_vbox, col, 100);
+ 
+@@ -2430,7 +2419,6 @@ create_three_line_composite_cell (gint col)
+ 	 * and later styling can reach every text part. */
+ 	g_object_set_data (G_OBJECT (cell_row), "cell_date", cell_date);
+ 	g_object_set_data (G_OBJECT (cell_row), "cell_from", cell_from);
+-	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell_unread), "dx-unread-dot");
+ 	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell_attach), "dx-row-secondary");
+ 	e_cell_text_set_style_class (E_CELL_TEXT (cell_date), "dx-row-secondary");
+ 	e_cell_text_set_style_class (E_CELL_TEXT (cell_preview), "dx-row-secondary");
+@@ -2558,7 +2546,7 @@ message_list_create_extras (GSettings *mail_settings)
+ 	e_table_extras_add_icon_name (extras, "status", "mail-unread");
+ 	e_table_extras_add_icon_name (extras, "score", "stock_score-higher");
+ 	e_table_extras_add_icon_name (extras, "attachment", "mail-attachment");
+-	e_table_extras_add_icon_name (extras, "flagged", "emblem-important");
++	e_table_extras_add_icon_name (extras, "flagged", "starred-symbolic");
+ 	e_table_extras_add_icon_name (extras, "followup", "stock_mail-flag-for-followup");
+ 
+ 	e_table_extras_add_compare (extras, "address_compare", address_compare);
+@@ -2574,9 +2562,9 @@ message_list_create_extras (GSettings *mail_settings)
+ 	e_table_extras_add_cell (extras, "render_attachment", cell);
+ 	g_object_unref (cell);
+ 
+-	cell = e_cell_toggle_new (
+-		flagged_icons, G_N_ELEMENTS (flagged_icons));
+-	e_cell_toggle_set_style_class (E_CELL_TOGGLE (cell), "dx-flag");
++	/* A star on every row: an outline, filled when flagged. Clicks reach
++	 * on_click () through the table's "click" signal and toggle the flag. */
++	cell = e_cell_mark_new (E_CELL_MARK_STAR, 14);
+ 	e_table_extras_add_cell (extras, "render_flagged", cell);
+ 	g_object_unref (cell);
+ 

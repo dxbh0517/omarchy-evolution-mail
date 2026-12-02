@@ -73,7 +73,15 @@ test_accent_css (void)
 	g_assert_null (strstr (weak, "dx_focus_ring"));
 	g_assert_null (strstr (weak, "dx_unread"));
 
+	/* Selection: 16% accent over a light view, 18% over a dark one. */
+	g_assert_nonnull (strstr (ok, "@define-color dx_selected_bg #d6e7f8;"));
+	{
+		g_autofree gchar *dark = dx_accent_css ("#0068d6", "#2c2c2e");
+		g_assert_nonnull (strstr (dark, "@define-color dx_selected_bg #24374c;"));
+	}
+
 	g_assert_null (strstr (noview, "dx_focus_ring"));
+	g_assert_null (strstr (noview, "dx_selected_bg"));
 	g_assert_null (bad);
 }
 

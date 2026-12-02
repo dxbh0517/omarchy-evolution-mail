@@ -1,0 +1,397 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 16:15:27 -0500
+Subject: [PATCH] mail: My Day Focus and Quote cards
+
+A Focus card: a 0-240 minute slider, Start/Stop and the time left
+("2h 15m"); the end time is kept in GSettings so a restart keeps
+counting, and a notification says when focus time is over. A Quote card:
+one of 30 short attributed quotes, picked by day of the year and
+refreshed after midnight. As in the mockups.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (My Day matches the mockups)
+Patch-Name: mail-my-day-cards
+---
+ src/modules/mail/CMakeLists.txt        |   2 +
+ src/modules/mail/e-mail-my-day-cards.c | 332 +++++++++++++++++++++++++
+ src/modules/mail/e-mail-my-day-cards.h |  18 ++
+ 3 files changed, 352 insertions(+)
+ create mode 100644 src/modules/mail/e-mail-my-day-cards.c
+ create mode 100644 src/modules/mail/e-mail-my-day-cards.h
+
+diff --git a/src/modules/mail/CMakeLists.txt b/src/modules/mail/CMakeLists.txt
+index 9205b62a4e11cac586331defdcfdbaf4e133a0b9..67030d552c3103b68cab7633abf5fdce2de8438e 100644
+--- a/src/modules/mail/CMakeLists.txt
++++ b/src/modules/mail/CMakeLists.txt
+@@ -15,6 +15,8 @@ set(sources
+ 	e-mail-config-hook.h
+ 	e-mail-event-hook.c
+ 	e-mail-event-hook.h
++	e-mail-my-day-cards.c
++	e-mail-my-day-cards.h
+ 	e-mail-shell-backend.c
+ 	e-mail-shell-backend.h
+ 	e-mail-shell-content.c
+diff --git a/src/modules/mail/e-mail-my-day-cards.c b/src/modules/mail/e-mail-my-day-cards.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ecac19be364aeb7fd441e795e95b4ee254c47f0
+--- /dev/null
++++ b/src/modules/mail/e-mail-my-day-cards.c
+@@ -0,0 +1,332 @@
++/*
++ * SPDX-FileCopyrightText: (C) 2026 dxbh-evolution-mail
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++/* My Day column cards: a focus timer and a quote of the day. */
++
++#include "evolution-config.h"
++
++#include <glib/gi18n.h>
++
++#include <e-util/e-util.h>
++
++#include "e-mail-my-day-cards.h"
++
++#define FOCUS_MAX_MINUTES 240
++#define FOCUS_END_KEY "my-day-focus-end"
++
++typedef struct _FocusData {
++	GSettings *settings;
++	gulong changed_id;
++	guint timeout_id;
++	gint duration; /* minutes chosen while idle */
++	gboolean running;
++	GtkWidget *scale;
++	GtkWidget *button;
++	GtkWidget *time_label;
++} FocusData;
++
++static void focus_apply_state (FocusData *fd);
++
++static GtkWidget *
++my_day_style (GtkWidget *widget,
++	      const gchar *name,
++	      const gchar *extra_class)
++{
++	gtk_widget_set_name (widget, name);
++	gtk_style_context_add_class (gtk_widget_get_style_context (widget), name);
++	if (extra_class)
++		gtk_style_context_add_class (gtk_widget_get_style_context (widget), extra_class);
++	gtk_widget_show (widget);
++
++	return widget;
++}
++
++static void
++focus_set_time_label (FocusData *fd,
++		      gint minutes)
++{
++	gchar *text;
++
++	if (minutes >= 60 && minutes % 60)
++		/* Translators: focus time, hours and minutes, like "2h 15m" */
++		text = g_strdup_printf (_("%dh %dm"), minutes / 60, minutes % 60);
++	else if (minutes >= 60)
++		/* Translators: focus time in whole hours, like "2h" */
++		text = g_strdup_printf (_("%dh"), minutes / 60);
++	else
++		/* Translators: focus time in minutes, like "45m" */
++		text = g_strdup_printf (_("%dm"), minutes);
++
++	gtk_label_set_text (GTK_LABEL (fd->time_label), text);
++	g_free (text);
++}
++
++static gboolean
++focus_tick_cb (gpointer user_data)
++{
++	FocusData *fd = user_data;
++	gint64 end_time;
++
++	fd->timeout_id = 0;
++	end_time = g_settings_get_int64 (fd->settings, FOCUS_END_KEY);
++
++	if (end_time > 0 && end_time <= g_get_real_time () / G_USEC_PER_SEC) {
++		GApplication *application = g_application_get_default ();
++
++		if (application) {
++			GNotification *notification;
++
++			notification = g_notification_new (_("Focus time is over"));
++			g_application_send_notification (application, "dx-myday-focus", notification);
++			g_object_unref (notification);
++		}
++
++		g_settings_set_int64 (fd->settings, FOCUS_END_KEY, 0);
++	}
++
++	focus_apply_state (fd);
++
++	return G_SOURCE_REMOVE;
++}
++
++static void
++focus_apply_state (FocusData *fd)
++{
++	gint64 end_time, left;
++	gint minutes;
++
++	end_time = g_settings_get_int64 (fd->settings, FOCUS_END_KEY);
++	left = end_time - g_get_real_time () / G_USEC_PER_SEC;
++
++	if (fd->timeout_id) {
++		g_source_remove (fd->timeout_id);
++		fd->timeout_id = 0;
++	}
++
++	/* Expired while Evolution was not running: just reset. */
++	if (end_time > 0 && left <= 0)
++		g_settings_set_int64 (fd->settings, FOCUS_END_KEY, 0);
++
++	fd->running = end_time > 0 && left > 0;
++	minutes = fd->running ? (gint) ((left + 59) / 60) : fd->duration;
++
++	gtk_range_set_value (GTK_RANGE (fd->scale), MIN (minutes, FOCUS_MAX_MINUTES));
++	gtk_widget_set_sensitive (fd->scale, !fd->running);
++	gtk_widget_set_sensitive (fd->button, fd->running || fd->duration > 0);
++	gtk_button_set_label (GTK_BUTTON (fd->button), fd->running ? _("Stop") : _("Start"));
++	focus_set_time_label (fd, minutes);
++
++	/* Wake up at each whole minute left, the last one being the end. */
++	if (fd->running)
++		fd->timeout_id = g_timeout_add_seconds ((left % 60) ? (guint) (left % 60) : 60, focus_tick_cb, fd);
++}
++
++static void
++focus_scale_value_changed_cb (GtkRange *range,
++			      FocusData *fd)
++{
++	if (fd->running)
++		return;
++
++	fd->duration = (gint) gtk_range_get_value (range);
++	gtk_widget_set_sensitive (fd->button, fd->duration > 0);
++	focus_set_time_label (fd, fd->duration);
++}
++
++static void
++focus_button_clicked_cb (GtkButton *button,
++			 FocusData *fd)
++{
++	gint64 end_time = 0;
++
++	if (!fd->running && fd->duration > 0)
++		end_time = g_get_real_time () / G_USEC_PER_SEC + ((gint64) fd->duration) * 60;
++
++	/* The changed:: handler updates this and any other window. */
++	g_settings_set_int64 (fd->settings, FOCUS_END_KEY, end_time);
++	focus_apply_state (fd);
++}
++
++static void
++focus_settings_changed_cb (GSettings *settings,
++			   const gchar *key,
++			   FocusData *fd)
++{
++	focus_apply_state (fd);
++}
++
++static void
++focus_data_free (gpointer ptr)
++{
++	FocusData *fd = ptr;
++
++	if (fd->timeout_id)
++		g_source_remove (fd->timeout_id);
++	g_signal_handler_disconnect (fd->settings, fd->changed_id);
++	g_clear_object (&fd->settings);
++	g_free (fd);
++}
++
++GtkWidget *
++e_mail_my_day_focus_card_new (void)
++{
++	FocusData *fd;
++	GtkWidget *card, *widget, *row;
++
++	fd = g_new0 (FocusData, 1);
++	fd->settings = e_util_ref_settings ("org.gnome.evolution.mail");
++	fd->duration = 60;
++
++	card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
++	gtk_widget_set_no_show_all (card, TRUE);
++	my_day_style (card, "dx-myday-focus", "dx-myday-card");
++
++	widget = my_day_style (gtk_label_new (_("Focus")), "dx-myday-section", NULL);
++	gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++	gtk_box_pack_start (GTK_BOX (card), widget, FALSE, FALSE, 0);
++
++	fd->scale = my_day_style (gtk_scale_new_with_range (GTK_ORIENTATION_HORIZONTAL, 0, FOCUS_MAX_MINUTES, 5),
++		"dx-myday-focus-scale", NULL);
++	gtk_scale_set_draw_value (GTK_SCALE (fd->scale), FALSE);
++	gtk_box_pack_start (GTK_BOX (card), fd->scale, FALSE, FALSE, 0);
++
++	row = my_day_style (gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6), "dx-myday-focus-row", NULL);
++	gtk_box_pack_start (GTK_BOX (card), row, FALSE, FALSE, 0);
++
++	fd->button = my_day_style (gtk_button_new_with_label (_("Start")), "dx-myday-focus-button", NULL);
++	gtk_button_set_relief (GTK_BUTTON (fd->button), GTK_RELIEF_NONE);
++	gtk_widget_set_valign (fd->button, GTK_ALIGN_CENTER);
++	gtk_box_pack_start (GTK_BOX (row), fd->button, FALSE, FALSE, 0);
++
++	fd->time_label = my_day_style (gtk_label_new (""), "dx-myday-focus-time", NULL);
++	gtk_label_set_xalign (GTK_LABEL (fd->time_label), 1.0);
++	gtk_box_pack_end (GTK_BOX (row), fd->time_label, TRUE, TRUE, 0);
++
++	g_object_set_data_full (G_OBJECT (card), "dx-myday-focus-data", fd, focus_data_free);
++
++	g_signal_connect (fd->scale, "value-changed", G_CALLBACK (focus_scale_value_changed_cb), fd);
++	g_signal_connect (fd->button, "clicked", G_CALLBACK (focus_button_clicked_cb), fd);
++	fd->changed_id = g_signal_connect (fd->settings, "changed::" FOCUS_END_KEY,
++		G_CALLBACK (focus_settings_changed_cb), fd);
++
++	focus_apply_state (fd);
++
++	return card;
++}
++
++/* Short, attributable quotes; one per day of the year. */
++static const gchar *quotes[][2] = {
++	{ N_("The best way to predict the future is to create it."), "Peter Drucker" },
++	{ N_("Well begun is half done."), "Aristotle" },
++	{ N_("It is not enough to be busy. The question is: what are we busy about?"), "Henry David Thoreau" },
++	{ N_("Lost time is never found again."), "Benjamin Franklin" },
++	{ N_("The secret of getting ahead is getting started."), "Mark Twain" },
++	{ N_("Simplicity is the ultimate sophistication."), "Leonardo da Vinci" },
++	{ N_("Nothing will work unless you do."), "Maya Angelou" },
++	{ N_("Action is the foundational key to all success."), "Pablo Picasso" },
++	{ N_("Energy and persistence conquer all things."), "Benjamin Franklin" },
++	{ N_("Do what you can, with what you have, where you are."), "Theodore Roosevelt" },
++	{ N_("Concentrate all your thoughts upon the work at hand."), "Alexander Graham Bell" },
++	{ N_("The way to get started is to quit talking and begin doing."), "Walt Disney" },
++	{ N_("Little by little, one travels far."), "J. R. R. Tolkien" },
++	{ N_("Done is better than perfect."), "Sheryl Sandberg" },
++	{ N_("Focus on being productive instead of busy."), "Tim Ferriss" },
++	{ N_("It always seems impossible until it’s done."), "Nelson Mandela" },
++	{ N_("Efficiency is doing things right; effectiveness is doing the right things."), "Peter Drucker" },
++	{ N_("Until we can manage time, we can manage nothing else."), "Peter Drucker" },
++	{ N_("Either you run the day or the day runs you."), "Jim Rohn" },
++	{ N_("The key is not to prioritize what’s on your schedule, but to schedule your priorities."), "Stephen Covey" },
++	{ N_("Start where you are. Use what you have. Do what you can."), "Arthur Ashe" },
++	{ N_("Amateurs sit and wait for inspiration, the rest of us just get up and go to work."), "Stephen King" },
++	{ N_("Small deeds done are better than great deeds planned."), "Peter Marshall" },
++	{ N_("The shorter way to do many things is to do only one thing at a time."), "Wolfgang Amadeus Mozart" },
++	{ N_("Never mistake motion for action."), "Ernest Hemingway" },
++	{ N_("Beware the barrenness of a busy life."), "Socrates" },
++	{ N_("One today is worth two tomorrows."), "Benjamin Franklin" },
++	{ N_("Make each day your masterpiece."), "John Wooden" },
++	{ N_("Slow and steady wins the race."), "Aesop" },
++	{ N_("You miss one hundred percent of the shots you don’t take."), "Wayne Gretzky" }
++};
++
++static gboolean quote_timeout_cb (gpointer user_data);
++
++static void
++quote_update (GtkWidget *card)
++{
++	GtkWidget *text_label, *author_label;
++	GDateTime *now;
++	gchar *text;
++	guint index, seconds_left;
++
++	now = g_date_time_new_now_local ();
++	index = (guint) (g_date_time_get_day_of_year (now) - 1) % G_N_ELEMENTS (quotes);
++	seconds_left = 86400 - (g_date_time_get_hour (now) * 3600 +
++		g_date_time_get_minute (now) * 60 + g_date_time_get_second (now));
++	g_date_time_unref (now);
++
++	text_label = g_object_get_data (G_OBJECT (card), "dx-myday-quote-text");
++	author_label = g_object_get_data (G_OBJECT (card), "dx-myday-quote-author");
++
++	/* The closing mark stays on the last line, as in the mockup. */
++	/* A pull quote: the large opening mark alone, no closing one. */
++	text = g_strdup (_(quotes[index][0]));
++	gtk_label_set_text (GTK_LABEL (text_label), text);
++	g_free (text);
++
++	/* Translators: the author of the My Day quote, like "— Peter Drucker" */
++	text = g_strdup_printf (_("— %s"), quotes[index][1]);
++	gtk_label_set_text (GTK_LABEL (author_label), text);
++	g_free (text);
++
++	/* A new quote just after midnight. */
++	e_named_timeout_add_seconds_full (G_PRIORITY_DEFAULT_IDLE, seconds_left + 1, quote_timeout_cb,
++		e_weak_ref_new (card), (GDestroyNotify) e_weak_ref_free);
++}
++
++static gboolean
++quote_timeout_cb (gpointer user_data)
++{
++	GtkWidget *card = g_weak_ref_get (user_data);
++
++	if (card) {
++		quote_update (card);
++		g_object_unref (card);
++	}
++
++	return G_SOURCE_REMOVE;
++}
++
++GtkWidget *
++e_mail_my_day_quote_card_new (void)
++{
++	GtkWidget *card, *row, *widget;
++
++	card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
++	gtk_widget_set_no_show_all (card, TRUE);
++	my_day_style (card, "dx-myday-quote", "dx-myday-card");
++
++	row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++	gtk_box_pack_start (GTK_BOX (card), my_day_style (row, "dx-myday-quote-row", NULL), FALSE, FALSE, 0);
++
++	widget = my_day_style (gtk_label_new ("“"), "dx-myday-quote-mark", NULL);
++	gtk_widget_set_valign (widget, GTK_ALIGN_START);
++	gtk_box_pack_start (GTK_BOX (row), widget, FALSE, FALSE, 0);
++
++	widget = my_day_style (gtk_label_new (""), "dx-myday-quote-text", NULL);
++	gtk_label_set_xalign (GTK_LABEL (widget), 0.0);
++	gtk_label_set_line_wrap (GTK_LABEL (widget), TRUE);
++	gtk_label_set_max_width_chars (GTK_LABEL (widget), 28);
++	gtk_box_pack_start (GTK_BOX (row), widget, TRUE, TRUE, 0);
++	g_object_set_data (G_OBJECT (card), "dx-myday-quote-text", widget);
++
++	widget = my_day_style (gtk_label_new (""), "dx-myday-quote-author", NULL);
++	gtk_label_set_xalign (GTK_LABEL (widget), 1.0);
++	gtk_box_pack_start (GTK_BOX (card), widget, FALSE, FALSE, 0);
++	g_object_set_data (G_OBJECT (card), "dx-myday-quote-author", widget);
++
++	quote_update (card);
++
++	return card;
++}
+diff --git a/src/modules/mail/e-mail-my-day-cards.h b/src/modules/mail/e-mail-my-day-cards.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..447fb9040f741d462c8a0484d62d3e6f45758224
+--- /dev/null
++++ b/src/modules/mail/e-mail-my-day-cards.h
+@@ -0,0 +1,18 @@
++/*
++ * SPDX-FileCopyrightText: (C) 2026 dxbh-evolution-mail
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#ifndef E_MAIL_MY_DAY_CARDS_H
++#define E_MAIL_MY_DAY_CARDS_H
++
++#include <gtk/gtk.h>
++
++G_BEGIN_DECLS
++
++GtkWidget *	e_mail_my_day_focus_card_new	(void);
++GtkWidget *	e_mail_my_day_quote_card_new	(void);
++
++G_END_DECLS
++
++#endif /* E_MAIL_MY_DAY_CARDS_H */

@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <noreply@dxbh.invalid>
+Date: Mon, 30 Nov 2026 02:12:23 -0500
+Subject: [PATCH] reader: attachment cards and a reply bar under the message
+
+Show each attachment as a rounded card and drop the hard-coded white
+attachments background that showed as a bright strip in dark themes.
+Add Reply, Reply All and Forward buttons under the preview, shown while a
+message is displayed; they run the stock reader actions.
+
+Upstream-Status: Inappropriate [layout policy for this distribution]
+Covers: DESIGN.md A4 (reader matches the mockups)
+Patch-Name: reader-attachment-cards-reply-bar
+---
+ data/webkit/webview.css      | 36 ++++++++++++--
+ src/mail/e-mail-paned-view.c | 94 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 125 insertions(+), 5 deletions(-)
+
+diff --git a/data/webkit/webview.css b/data/webkit/webview.css
+index 85c9bd475c198357d58fdd9beb13394bd5d19fdd..c555c05c5b4d93adeb39887a489b4b269692d30f 100644
+--- a/data/webkit/webview.css
++++ b/data/webkit/webview.css
+@@ -42,21 +42,47 @@ img.navigable {
+ }
+ 
+ .attachments {
+-  background: #FFF;
+-  border: 1px solid silver;
++  /* Transparent so dark message backgrounds stay dark. */
++  background: transparent;
++  border: 1px solid rgba(128, 128, 128, 0.35);
+   padding: 10px 10px 10px 10px;
+   border-left: 0;
+   border-right: 0;
+   border-bottom: 0;
+ }
+ 
++/* Each attachment is a card: icon, name and size, options menu. Neutral
++ * translucent fills read on light and dark message backgrounds alike. */
+ .attachment {
+-  padding-left: 8px;
+-  padding-right: 0px;
++  margin: 8px 8px 12px 8px;
++  padding: 8px 10px;
++  border: 1px solid rgba(128, 128, 128, 0.35);
++  border-radius: 12px;
++  background: rgba(128, 128, 128, 0.08);
+ }
+ 
+ .attachment td {
+-  padding: 0px;
++  padding: 0px 4px;
++}
++
++.attachment button.attachment-expander,
++.attachment button.attachment-menu {
++  background: transparent;
++  border: 0;
++  border-radius: 8px;
++  padding: 4px;
++  cursor: pointer;
++}
++
++.attachment button.attachment-expander:hover,
++.attachment button.attachment-menu:hover {
++  background: rgba(128, 128, 128, 0.18);
++}
++
++.attachment button.attachment-expander:focus-visible,
++.attachment button.attachment-menu:focus-visible {
++  outline: 2px solid Highlight;
++  outline-offset: 1px;
+ }
+ 
+ iframe:not([id$=".itip"]) {
+diff --git a/src/mail/e-mail-paned-view.c b/src/mail/e-mail-paned-view.c
+index a0f2b9dd8f0374bb3c3a080f1cde927951cc01ee..15b90f0bf727e921ffb39fb3993c8d0b5785b7e0 100644
+--- a/src/mail/e-mail-paned-view.c
++++ b/src/mail/e-mail-paned-view.c
+@@ -30,6 +30,7 @@ struct _EMailPanedViewPrivate {
+ 
+ 	/* Compact reader header: subject, then sender and date. */
+ 	GtkWidget *reader_header;
++	GtkWidget *reply_bar;
+ 	GtkWidget *reader_subject;
+ 	GtkWidget *reader_meta;
+ 	gboolean compact_header;
+@@ -464,9 +465,97 @@ mail_paned_view_update_reader_header (EMailPanedView *self)
+ 	gtk_label_set_text (GTK_LABEL (self->priv->reader_meta), meta ? meta : "");
+ 	gtk_widget_set_visible (self->priv->reader_header, message != NULL);
+ 
++	/* The reply bar follows the displayed message, compact header or not. */
++	if (self->priv->reply_bar)
++		gtk_widget_set_visible (self->priv->reply_bar,
++			part_list && e_mail_part_list_get_message (part_list));
++
+ 	g_free (meta);
+ }
+ 
++/* Buttons mirror their actions: insensitive with several messages selected
++ * or no usable account, exactly like the toolbar. */
++static void
++mail_paned_view_sync_reply_bar (EMailPanedView *self)
++{
++	GList *children, *link;
++
++	if (!self->priv->reply_bar)
++		return;
++
++	children = gtk_container_get_children (GTK_CONTAINER (self->priv->reply_bar));
++
++	for (link = children; link; link = g_list_next (link)) {
++		const gchar *name = g_object_get_data (link->data, "dx-action");
++		EUIAction *action = name ? e_mail_reader_get_action (E_MAIL_READER (self), name) : NULL;
++
++		gtk_widget_set_sensitive (link->data, action && e_ui_action_get_sensitive (action));
++	}
++
++	g_list_free (children);
++}
++
++static void
++mail_paned_view_update_actions_cb (EMailReader *reader,
++				   guint32 state,
++				   gpointer user_data)
++{
++	mail_paned_view_sync_reply_bar (E_MAIL_PANED_VIEW (reader));
++}
++
++static void
++mail_paned_view_reply_clicked_cb (GtkButton *button,
++				  EMailPanedView *self)
++{
++	const gchar *action_name = g_object_get_data (G_OBJECT (button), "dx-action");
++	EUIAction *action;
++
++	action = e_mail_reader_get_action (E_MAIL_READER (self), action_name);
++	if (action && e_ui_action_get_sensitive (action))
++		g_action_activate (G_ACTION (action), NULL);
++}
++
++/* Reply, Reply All and Forward under the message, where the eye ends up
++ * after reading, as in phone mail apps. Runs the stock reader actions. */
++static GtkWidget *
++mail_paned_view_create_reply_bar (EMailPanedView *self)
++{
++	static const struct {
++		const gchar *label;
++		const gchar *icon;
++		const gchar *action;
++	} buttons[] = {
++		{ N_("_Reply"), "mail-reply-sender-symbolic", "mail-reply-sender" },
++		{ N_("Reply _All"), "mail-reply-all-symbolic", "mail-reply-all" },
++		{ N_("_Forward"), "mail-forward-symbolic", "mail-forward" }
++	};
++	GtkWidget *box;
++	guint i;
++
++	box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
++	gtk_widget_set_no_show_all (box, TRUE);
++	gtk_widget_set_name (box, "dx-reply-bar");
++	gtk_style_context_add_class (gtk_widget_get_style_context (box), "dx-reply-bar");
++
++	for (i = 0; i < G_N_ELEMENTS (buttons); i++) {
++		GtkWidget *button;
++
++		button = gtk_button_new_with_mnemonic (_(buttons[i].label));
++		gtk_button_set_image (GTK_BUTTON (button),
++			gtk_image_new_from_icon_name (buttons[i].icon, GTK_ICON_SIZE_BUTTON));
++		gtk_button_set_always_show_image (GTK_BUTTON (button), TRUE);
++		gtk_widget_set_focus_on_click (button, FALSE);
++		g_object_set_data (G_OBJECT (button), "dx-action", (gpointer) buttons[i].action);
++		g_signal_connect (button, "clicked", G_CALLBACK (mail_paned_view_reply_clicked_cb), self);
++		gtk_box_pack_start (GTK_BOX (box), button, FALSE, FALSE, 0);
++		gtk_widget_show (button);
++	}
++
++	self->priv->reply_bar = box;
++
++	return box;
++}
++
+ static void
+ mail_paned_view_notify_part_list_cb (EMailDisplay *display,
+ 				     GParamSpec *param,
+@@ -1087,6 +1176,11 @@ mail_paned_view_constructed (GObject *object)
+ 	g_object_unref (settings);
+ 
+ 	gtk_box_pack_start (GTK_BOX (container), widget, TRUE, TRUE, 0);
++	gtk_box_pack_start (GTK_BOX (container), mail_paned_view_create_reply_bar (self), FALSE, FALSE, 0);
++	mail_paned_view_update_reader_header (self);
++	/* After the reader's own handler has set the action states. */
++	g_signal_connect_after (self, "update-actions",
++		G_CALLBACK (mail_paned_view_update_actions_cb), NULL);
+ 
+ 	self->priv->preview_pane = g_object_ref (widget);
+ 	gtk_widget_show (GTK_WIDGET (self->priv->display));

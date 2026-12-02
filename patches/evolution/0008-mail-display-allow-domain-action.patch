@@ -32,12 +32,22 @@ Patch-Name: mail-display-allow-domain-action
  src/mail/e-mail-remote-content-popover.c | 105 ++++++++++++++++++++++-
  src/mail/e-mail-remote-content.c         |  75 ++++++++++++++++
  src/mail/e-mail-remote-content.h         |   7 ++
- 3 files changed, 184 insertions(+), 3 deletions(-)
+ 3 files changed, 187 insertions(+), 3 deletions(-)
 
 diff --git a/src/mail/e-mail-remote-content-popover.c b/src/mail/e-mail-remote-content-popover.c
 index f997ab93d0d2894ed087c4070b927b1e06249ce7..902d3af25ad3fa7dfdf96a72782a5835ec110144 100644
 --- a/src/mail/e-mail-remote-content-popover.c
 +++ b/src/mail/e-mail-remote-content-popover.c
+@@ -22,6 +22,9 @@ destroy_remote_content_popover (EMailReader *reader)
+ 	g_object_set_data (G_OBJECT (reader), REMOTE_CONTENT_KEY_POPOVER, NULL);
+ }
+ 
++static GList *
++get_skipped_site_domains (EMailDisplay *mail_display);
++
+ static void
+ load_remote_content_clicked_cb (GtkButton *button,
+ 				EMailReader *reader)
 @@ -246,6 +246,22 @@ show_remote_content_popup (EMailReader *reader,
  	g_list_free_full (mails, g_free);
  	g_list_free_full (sites, g_free);

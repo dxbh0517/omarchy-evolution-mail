@@ -11,10 +11,11 @@ var GLYPH_ALERT = "\u{F0D42}"
 // Theme previews for ThemePicker: window background, text and default accent
 // copied from data/themes/<name>.css (S4). make lint-s5 checks they still match.
 var THEME_PREVIEWS = {
-  daylight:  { label: "Daylight",  dark: false, bg: "#f5f5f7", fg: "#1d1d1f", accent: "#0068d6" },
-  nightfall: { label: "Nightfall", dark: true,  bg: "#18181a", fg: "#f5f5f7", accent: "#2a72e0" },
-  graphite:  { label: "Graphite",  dark: true,  bg: "#0b0b0b", fg: "#ffffff", accent: "#d9d9d9" },
-  sandstone: { label: "Sandstone", dark: false, bg: "#f4ede1", fg: "#2b2621", accent: "#a14b1d" }
+  daylight:  { label: "Clear Day",  dark: false, bg: "#f5f5f7", fg: "#1d1d1f", accent: "#0068d6" },
+  nightfall: { label: "Night Desk", dark: true,  bg: "#111113", fg: "#f5f5f7", accent: "#2a72e0" },
+  harbor:    { label: "Harbor",     dark: false, bg: "#eef3f5", fg: "#15252b", accent: "#0f7a72" },
+  "ink-bone":{ label: "Ink & Bone", dark: false, bg: "#f4f1ec", fg: "#1f1b16", accent: "#2f3b48" },
+  signal:    { label: "Signal",     dark: true,  bg: "#0e0e0e", fg: "#fafafa", accent: "#e8e8e8" }
 }
 
 function badgeText(count) {

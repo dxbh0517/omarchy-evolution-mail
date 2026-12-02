@@ -22,7 +22,13 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-THEMES = {"daylight": "light", "nightfall": "dark", "graphite": "dark", "sandstone": "light"}
+THEMES = {
+    "daylight": "light",
+    "nightfall": "dark",
+    "harbor": "light",
+    "ink-bone": "light",
+    "signal": "dark",
+}
 
 TEXT_AA = 4.5
 UI_AA = 3.0
