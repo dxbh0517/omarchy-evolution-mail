@@ -426,7 +426,7 @@ index 8b9f6e6cbb3109c93cddf6d263431053ac981e91..833d2872ad270779a0ac48697a9f5b1e
  
  #endif /* E_CELL_AVATAR_H */
 diff --git a/src/mail/message-list.c b/src/mail/message-list.c
-index 24cdebdd49a4512d20106148f0110de72cf673e1..7e2f0d3c4266e3a7e48d64181cffc2faa50417dd 100644
+index ec446c8765db63d99cdff4aed84ed6d6db87310e..b3343ce748e977bb6e7dd06d785bf72a319f5538 100644
 --- a/src/mail/message-list.c
 +++ b/src/mail/message-list.c
 @@ -1879,6 +1879,13 @@ ml_preview_decode_entities (const gchar *text)

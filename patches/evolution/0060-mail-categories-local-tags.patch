@@ -17,8 +17,10 @@ Patch-Name: mail-categories-local-tags
 ---
  src/mail/e-mail-categories.c  | 694 ++++++++++++++++++++++++++--------
  src/mail/e-mail-categories.h  |  13 +
- src/mail/e-mail-list-header.c |  97 ++++-
- 3 files changed, 644 insertions(+), 160 deletions(-)
+ src/mail/e-mail-list-header.c |  91 ++++-
+ src/mail/message-list.c       |  25 ++
+ src/mail/message-list.h       |   1 +
+ 5 files changed, 664 insertions(+), 160 deletions(-)
 
 diff --git a/src/mail/e-mail-categories.c b/src/mail/e-mail-categories.c
 index 9cd4307301ac656f95966084c9b84d0d55a7c53e..5c56d951a8de1374af5081fe95724b802298c8c3 100644
@@ -807,7 +809,7 @@ index 45da43cea3a8da1749d2d9ced56e382902e2fd06..c7eb9fc5050d79629a0de4948abfa68b
  						 GCancellable *cancellable,
  						 GAsyncReadyCallback callback,
 diff --git a/src/mail/e-mail-list-header.c b/src/mail/e-mail-list-header.c
-index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca005670303 100644
+index 8a306c67ae081079691919f93445ab0bd4db59dd..cf8c58379a7f3793ccb93b271230d8a390115ca6 100644
 --- a/src/mail/e-mail-list-header.c
 +++ b/src/mail/e-mail-list-header.c
 @@ -34,6 +34,9 @@
@@ -820,7 +822,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  #define UNREAD_EXPR "(not (system-flag \"Seen\"))"
  
  #define N_BUNDLES 3
-@@ -80,6 +83,13 @@ typedef struct {
+@@ -80,6 +83,12 @@ typedef struct {
  	gboolean summary_again; /* another request came in while counting */
  	guint summary_timeout_id;
  
@@ -829,12 +831,11 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
 +	GCancellable *classify_cancellable;
 +	guint classify_timeout_id;
 +	gboolean classify_full_pending;
-+	gboolean refresh_odd; /* flips to make a same filter run again */
 +
  	gulong folder_loaded_id;
  	gulong overrides_changed_id;
  } HeaderData;
-@@ -114,6 +124,12 @@ header_data_free (gpointer data)
+@@ -114,6 +123,12 @@ header_data_free (gpointer data)
  	if (hd->summary_timeout_id != 0)
  		g_source_remove (hd->summary_timeout_id);
  
@@ -847,21 +848,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  	header_set_folder (hd, NULL);
  
  	if (hd->folder_loaded_id != 0)
-@@ -217,11 +233,75 @@ header_apply_filter (HeaderData *hd)
- 	else if (hd->unread_only)
- 		expr = g_strdup (UNREAD_EXPR);
- 
-+	/* A trailing blank changes nothing for Camel, but makes the list
-+	 * take the same filter again, once more messages are classified. */
-+	if (expr != NULL && hd->refresh_odd) {
-+		gchar *padded = g_strconcat (expr, " ", NULL);
-+
-+		g_free (expr);
-+		expr = padded;
-+	}
-+
- 	message_list_set_extra_filter (MESSAGE_LIST (ml), expr);
- 
+@@ -222,6 +237,65 @@ header_apply_filter (HeaderData *hd)
  	g_free (expr);
  }
  
@@ -874,10 +861,14 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
 +{
 +	HeaderData *hd = user_data;
 +
-+	/* Messages that moved in or out of the open tab: show them. */
++	/* Messages that moved in or out of the open tab: list them again,
++	 * without moving the view (a filter change would scroll back to the
++	 * selected message on the next layout pass). */
 +	if (hd->categorized && affected[hd->category] > 0) {
-+		hd->refresh_odd = !hd->refresh_odd;
-+		header_apply_filter (hd);
++		GtkWidget *ml = e_mail_reader_get_message_list (hd->reader);
++
++		if (ml != NULL)
++			message_list_refresh_keep_view (MESSAGE_LIST (ml));
 +	}
 +
 +	if (done)
@@ -923,7 +914,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  static void
  header_update_visibility (HeaderData *hd)
  {
-@@ -261,8 +341,6 @@ set_count_label (GtkWidget *label,
+@@ -261,8 +335,6 @@ set_count_label (GtkWidget *label,
  	g_free (text);
  }
  
@@ -932,7 +923,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  static void
  summary_done_cb (GObject *source_object,
  		 GAsyncResult *result,
-@@ -356,7 +434,11 @@ folder_changed_cb (CamelFolder *folder,
+@@ -356,7 +428,11 @@ folder_changed_cb (CamelFolder *folder,
  		   CamelFolderChangeInfo *changes,
  		   gpointer user_data)
  {
@@ -945,7 +936,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  }
  
  static ESourceRegistry *
-@@ -385,6 +467,7 @@ folder_loaded_cb (EMailReader *reader,
+@@ -385,6 +461,7 @@ folder_loaded_cb (EMailReader *reader,
  	 * "changed" signal, so a rebuild recounts the bundles, debounced. */
  	if (hd->folder_set_up && folder == hd->folder) {
  		header_schedule_summary (hd, SUMMARY_DELAY_MS);
@@ -953,7 +944,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  		g_clear_object (&folder);
  		return;
  	}
-@@ -406,6 +489,8 @@ folder_loaded_cb (EMailReader *reader,
+@@ -406,6 +483,8 @@ folder_loaded_cb (EMailReader *reader,
  	header_apply_filter (hd);
  	header_update_visibility (hd);
  	header_schedule_summary (hd, 0);
@@ -962,7 +953,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  
  	g_clear_object (&folder);
  }
-@@ -417,7 +502,10 @@ overrides_changed_cb (GSettings *settings,
+@@ -417,7 +496,10 @@ overrides_changed_cb (GSettings *settings,
  {
  	HeaderData *hd = user_data;
  
@@ -974,7 +965,7 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  	header_schedule_summary (hd, SUMMARY_DELAY_MS);
  }
  
-@@ -767,6 +855,7 @@ e_mail_list_header_new (EMailReader *reader)
+@@ -767,6 +849,7 @@ e_mail_list_header_new (EMailReader *reader)
  	hd->reader = g_object_ref (reader);
  	hd->settings = e_util_ref_settings ("org.gnome.evolution.mail");
  	hd->category = E_MAIL_CATEGORY_PRIMARY;
@@ -982,3 +973,51 @@ index 8a306c67ae081079691919f93445ab0bd4db59dd..114792e83dfb6392bc76d0e816b90ca0
  
  	box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
  	gtk_widget_set_name (box, "dx-list-header");
+diff --git a/src/mail/message-list.c b/src/mail/message-list.c
+index 24cdebdd49a4512d20106148f0110de72cf673e1..ec446c8765db63d99cdff4aed84ed6d6db87310e 100644
+--- a/src/mail/message-list.c
++++ b/src/mail/message-list.c
+@@ -4015,6 +4015,31 @@ message_list_paging_check_cb (GtkAdjustment *adjustment,
+ 	mail_regen_list (message_list, NULL, NULL);
+ }
+ 
++/**
++ * message_list_refresh_keep_view:
++ * @message_list: a #MessageList
++ *
++ * Lists the folder again with the current filters, the way loading another
++ * page does: the view stays where the user scrolled to and the selection is
++ * not scrolled into view. For background changes, such as messages that a
++ * category pass just moved in or out of the shown tab.
++ **/
++void
++message_list_refresh_keep_view (MessageList *message_list)
++{
++	g_return_if_fail (IS_MESSAGE_LIST (message_list));
++
++	if (message_list->priv->destroyed || !message_list->priv->folder)
++		return;
++
++	message_list->priv->paging_keep_scroll = TRUE;
++
++	if (message_list->frozen == 0)
++		mail_regen_list (message_list, NULL, NULL);
++	else
++		message_list->priv->thaw_needs_regen = TRUE;
++}
++
+ static void
+ message_list_vadjustment_notify_cb (MessageList *message_list)
+ {
+diff --git a/src/mail/message-list.h b/src/mail/message-list.h
+index 80a86342f154b9d3d2e68c6fe33d0d878c67ed0b..8d96c8a466fdde4e571ddef56195705b2badee03 100644
+--- a/src/mail/message-list.h
++++ b/src/mail/message-list.h
+@@ -226,6 +226,7 @@ void		message_list_set_threaded_collapse_all
+ 						(MessageList *message_list);
+ /* An inner expression (no match-all) ANDed with the search on every
+  * regen, e.g. a category filter; NULL clears it. */
++void		message_list_refresh_keep_view	(MessageList *message_list);
+ void		message_list_set_extra_filter	(MessageList *message_list,
+ 						 const gchar *expr);
+ void		message_list_set_search		(MessageList *message_list,
