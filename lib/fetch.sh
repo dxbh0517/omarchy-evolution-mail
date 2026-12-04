@@ -23,26 +23,40 @@ dx_tarball_path() {
   printf '%s/%s' "$DX_TARBALLS" "${url##*/}"
 }
 
-# dx_fetch_one COMPONENT — download (if needed) and verify. Never keeps a
-# tarball whose checksum does not match.
+# dx_lock_sha256 COMPONENT — the pinned checksum, or die.
+dx_lock_sha256() {
+  local want
+  want="$(dx_lock_field "$1" sha256)"
+  [[ "$want" =~ ^[0-9a-f]{64}$ ]] || dx_die "$DX_EXIT_ERROR" "lock.json has no valid sha256 for $1"
+  printf '%s' "$want"
+}
+
+# dx_fetch_one COMPONENT — download (if needed) and verify. A download is
+# verified while it is still FILE.part and only then renamed into the cache;
+# a cached tarball that no longer matches is removed.
 dx_fetch_one() {
   local c="$1" url want file name got
   url="$(dx_lock_field "$c" url)"
-  want="$(dx_lock_field "$c" sha256)"
-  [[ -n "$url" && -n "$want" ]] || dx_die "$DX_EXIT_ERROR" "lock.json has no url/sha256 for $c"
+  [[ -n "$url" ]] || dx_die "$DX_EXIT_ERROR" "lock.json has no url for $c"
+  want="$(dx_lock_sha256 "$c")"
   name="${url##*/}"
   file="$DX_TARBALLS/$name"
   mkdir -p "$DX_TARBALLS"
 
-  if [[ ! -f "$file" ]]; then
+  if [[ -f "$file" ]]; then
+    got="$(dx_sha256 "$file")"
+    if [[ "$got" != "$want" ]]; then
+      rm -f -- "$file"
+      dx_die "$DX_EXIT_ERROR" "sha256 mismatch for $name: expected $want, got $got (file removed)"
+    fi
+  else
     _dx_fetch_to_part "$url" "$name" "$file.part"
-    mv -f "$file.part" "$file"
-  fi
-
-  got="$(dx_sha256 "$file")"
-  if [[ "$got" != "$want" ]]; then
-    rm -f "$file"
-    dx_die "$DX_EXIT_ERROR" "sha256 mismatch for $name: expected $want, got $got (file removed)"
+    got="$(dx_sha256 "$file.part")"
+    if [[ "$got" != "$want" ]]; then
+      rm -f -- "$file.part"
+      dx_die "$DX_EXIT_ERROR" "sha256 mismatch for $name: expected $want, got $got (download discarded)"
+    fi
+    mv -f -- "$file.part" "$file"
   fi
   printf 'verified %s %s\n' "$name" "$got"
 }
@@ -100,13 +114,29 @@ _dx_fetch_to_part() {
   fi
 }
 
-# dx_unpack COMPONENT DEST — fresh pristine tree at DEST.
+# dx_unpack COMPONENT DEST — fresh pristine tree at DEST. The tarball is
+# opened once; the pinned sha256 is checked and tar reads through that same
+# descriptor, so the bytes extracted are the bytes verified, whatever
+# command (fetch, patch, build, patches-check) got us here.
 dx_unpack() {
-  local c="$1" dest="$2" file tmp top
+  local c="$1" dest="$2" file want got fd tmp top
   file="$(dx_tarball_path "$c")"
+  want="$(dx_lock_sha256 "$c")"
   [[ -f "$file" ]] || dx_die "$DX_EXIT_ERROR" "tarball not fetched for $c; run: evolution-mail-ctl fetch"
+  exec {fd}<"$file"
+  got="$(sha256sum </proc/self/fd/"$fd" | cut -d' ' -f1)"
+  if [[ "$got" != "$want" ]]; then
+    exec {fd}<&-
+    rm -f -- "$file"
+    dx_die "$DX_EXIT_ERROR" "sha256 mismatch for ${file##*/}: expected $want, got $got (file removed; run: evolution-mail-ctl fetch)"
+  fi
   tmp="$(mktemp -d "$DX_SRC_DIR/.unpack.XXXXXX")"
-  tar -xf "$file" -C "$tmp" --no-same-owner
+  if ! tar -xf /proc/self/fd/"$fd" -C "$tmp" --no-same-owner; then
+    exec {fd}<&-
+    rm -rf -- "$tmp"
+    dx_die "$DX_EXIT_ERROR" "could not unpack ${file##*/}"
+  fi
+  exec {fd}<&-
   top="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n1)"
   [[ -n "$top" ]] || { rm -rf "$tmp"; dx_die "$DX_EXIT_ERROR" "empty tarball for $c"; }
   rm -rf "$dest"
