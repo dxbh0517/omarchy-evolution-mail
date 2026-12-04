@@ -139,6 +139,12 @@ dx_unpack() {
   exec {fd}<&-
   top="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n1)"
   [[ -n "$top" ]] || { rm -rf "$tmp"; dx_die "$DX_EXIT_ERROR" "empty tarball for $c"; }
+  # Release tarballs carry no repository metadata; refuse one that does, since
+  # the patch step runs git inside this tree.
+  if [[ -n "$(find "$tmp" -name .git -print -quit)" ]]; then
+    rm -rf -- "$tmp"
+    dx_die "$DX_EXIT_ERROR" "tarball for $c contains a .git entry; refusing to unpack"
+  fi
   rm -rf "$dest"
   mv "$top" "$dest"
   rm -rf "$tmp"
