@@ -28,6 +28,7 @@ tarball="$HOME/.local/src/dxbh-evolution-mail/tarballs/fakecomp-3.62.2.tar.xz"
 mklock 0000000000000000000000000000000000000000000000000000000000000000
 t_rc "fetch fails on sha mismatch" 1 "$ctl" fetch
 t_check "mismatched tarball is not kept" t_gone "$tarball"
+t_check "mismatched download leaves no partial file" t_gone "$tarball.part"
 
 mklock "$sha"
 t_rc "fetch succeeds with matching sha" 0 "$ctl" fetch
@@ -144,5 +145,22 @@ t_check "no partial file after hang" t_gone "$tarball.part"
 t_rc "invalid deadline rejected" 1 \
   env PATH="$fakebin:$PATH" DXBH_EVOLUTION_MAIL_FETCH_DEADLINE=0 "$ctl" fetch
 t_check "no partial file after deadline" t_gone "$tarball.part"
+
+# Every extraction re-checks the pinned sha256: a cached tarball altered
+# after fetch is refused by patch (and so by build), and removed.
+export DXBH_EVOLUTION_MAIL_TARBALL_DIR="$mirror"
+mklock "$sha"
+"$ctl" fetch >/dev/null 2>&1
+printf '0001-two.patch\n' >"$T_ROOT/patches/fakecomp/series"
+"$ctl" patch >/dev/null 2>&1
+before="$(cat "$tree/.dxbh-patched")"
+printf 'x' >>"$tarball"
+printf '# re-patch\n0001-two.patch\n' >"$T_ROOT/patches/fakecomp/series"
+out="$("$ctl" patch 2>&1)"; rc=$?
+t_eq "patch refuses an altered cached tarball" "$rc" 1
+t_check "patch reports the mismatch" grep -q "sha256 mismatch" <<<"$out"
+t_check "altered cached tarball removed" t_gone "$tarball"
+t_eq "existing tree left alone" "$(cat "$tree/.dxbh-patched")" "$before"
+unset DXBH_EVOLUTION_MAIL_TARBALL_DIR
 
 t_done

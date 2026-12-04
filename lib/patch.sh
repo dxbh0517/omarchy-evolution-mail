@@ -16,9 +16,12 @@ dx_series() {
   done <"$series"
 }
 
+# Hooks and fsmonitor are off: git only ever records and applies patches in
+# the unpacked sources, it never runs anything from them.
 _dx_git() {
   git -c user.name=dxbh-evolution-mail -c user.email=dxbh-evolution-mail@invalid \
-      -c commit.gpgsign=false -c init.defaultBranch=main "$@"
+      -c commit.gpgsign=false -c init.defaultBranch=main \
+      -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"
 }
 
 # dx_apply_series DIR COMPONENT [check] — returns 1 at the first patch that
