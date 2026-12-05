@@ -41,7 +41,8 @@ This clones the plugin into
   With `--with-tests` also `uhttpmock shellcheck`.
 - About 1.1 GB of disk (sources ~290 MB, build tree ~650 MB, installed build
   ~160 MB), and 10–20 minutes for the first build. Activating a new build
-  removes older ones, keeping the active and the previous build.
+  removes older ones, keeping the active and the previous build and any
+  build Evolution is still running from.
 
 ## First run
 

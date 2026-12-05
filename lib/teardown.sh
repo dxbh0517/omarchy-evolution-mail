@@ -130,6 +130,8 @@ _dx_td_restore() {
   for dest in "$path" "$alt"; do
     if _dx_td_place "$bak" "$dest"; then
       _dx_td_say restored "$dest"
+      # A set-aside edit of one of our units still runs the removed build.
+      [[ "$dest" == "$path" ]] && _dx_td_disable_stale "$mode" "$dest"
       return 0
     fi
   done
@@ -220,8 +222,10 @@ dx_teardown() {
     esac
   done
 
-  # Put back the user's own files that were set aside at install.
-  for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
+  # Put back the user's own files that were set aside, oldest first: the
+  # user's original gets its own name back, a later set-aside edit of a file
+  # of ours goes beside it.
+  for ((i = 0; i < ${#rows[@]}; i++)); do
     IFS=$'\x1f' read -r type path sha target <<<"${rows[i]}"
     [[ "$type" == backup ]] || continue
     dx_td_allowed "$path" || continue
@@ -302,7 +306,10 @@ dx_reap() {
   # it cannot reinstall files after we removed them.
   if dx_have flock && [[ -d "$DX_CACHE_DIR" ]]; then
     exec 9>"$DX_CACHE_DIR/.ctl.lock"
-    flock -w 7200 9 || { printf 'reap: evolution-mail-ctl still running; will retry\n'; return 1; }
+    flock -w "${DXBH_EVOLUTION_MAIL_REAP_LOCK_WAIT:-7200}" 9 || {
+      printf 'reap: evolution-mail-ctl is still running; nothing removed (runs again on the next launch or plugin change)\n'
+      return 1
+    }
     if dx_reap_plugin_present; then
       printf 'reap: plugin came back at %s; nothing to do\n' "$DX_PLUGIN_DIR"
       return 0

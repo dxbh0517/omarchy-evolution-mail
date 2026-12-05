@@ -77,7 +77,8 @@ if [[ ! -f "\$plugin_dir/manifest.json" && -d "\$(dirname "\$plugin_dir")" && -x
      && systemctl --user start --no-block dxbh-evolution-mail-reaper.service 2>/dev/null; then
     exit 0
   fi
-  exec "\$reaper"
+  # Without systemd we reap in the foreground: do not wait long for a build.
+  DXBH_EVOLUTION_MAIL_REAP_LOCK_WAIT=10 exec "\$reaper"
 fi
 if [[ ! -x "\$current/bin/evolution" ]]; then
   echo "evolution-mail: not built; run evolution-mail-ctl bootstrap" >&2
@@ -185,8 +186,15 @@ dx_systemd_enable() {
   fi
 }
 
+# _dx_prefix_in_use DIR — a process of ours maps a file from DIR (EDS and
+# Evolution keep running from the prefix they started from until restarted).
+_dx_prefix_in_use() {
+  grep -qsF -- "$1/" /proc/[0-9]*/maps 2>/dev/null
+}
+
 # _dx_prune_prefixes KEEP... — remove built prefixes other than the active
-# and previous ones (each build is ~160 MB). Only lockhash-named folders.
+# and previous ones (each build is ~160 MB), and never one still in use.
+# Only lockhash-named folders.
 _dx_prune_prefixes() {
   local d name k keep
   for d in "$DX_OPT_ROOT"/*; do
@@ -196,6 +204,10 @@ _dx_prune_prefixes() {
     keep=0
     for k in "$@"; do [[ -n "$k" && "$name" == "$k" ]] && keep=1; done
     ((keep)) && continue
+    if _dx_prefix_in_use "$d"; then
+      dx_info "keeping old build $name: still in use until Evolution restarts"
+      continue
+    fi
     rm -rf -- "$d" && dx_info "removed old build $name"
   done
 }

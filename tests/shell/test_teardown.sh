@@ -96,14 +96,26 @@ t_eq "first backup untouched" "$(cat "$bk$launcher")" mine
 printf '# edited\n' >>"$unit"
 t_check "dry run lists the restore" bash -c "'$ctl' teardown 2>&1 | grep -q 'restore.*org.gnome.Evolution.desktop'"
 t_rc "teardown --yes with backups" 0 "$ctl" teardown --yes
-t_eq "newest backup restored at the path" "$(tail -n1 "$launcher")" "my edit"
-t_eq "older backup restored beside it" "$(cat "$launcher.orig-before-dxbh-evolution-mail")" mine
+t_eq "user's original restored at the path" "$(cat "$launcher")" mine
+t_eq "set-aside edit of ours restored beside it" "$(tail -n1 "$launcher.orig-before-dxbh-evolution-mail")" "my edit"
 t_check "edited unit of ours disabled, not left active" grep -qx '# edited' "$unit.disabled-by-dxbh-evolution-mail"
 t_eq "user unit restored" "$(cat "$unit")" "my unit"
 t_check "backup dir gone once empty" t_gone "$bk"
 t_check "state dir gone after restore" t_gone "$state"
 t_check "no restore staging left" bash -c "! ls -A '$apps' '$units' | grep -q dxbh-evolution-mail-restore"
 rm -f "$launcher"* "$unit"*
+
+# A set-aside edit of one of our units is restored but not left active: it
+# still starts the removed build.
+t_fake_prefix "$plugin" >/dev/null
+t_rc "activate fresh" 0 "$ctl" activate
+printf '# my tweak\n' >>"$unit"
+t_rc "re-activate over an edited unit of ours" 0 "$ctl" activate
+t_check "edited unit set aside" grep -qx '# my tweak' "$bk$unit"
+t_rc "teardown after a set-aside unit edit" 0 "$ctl" teardown --yes
+t_check "no active unit running the removed build" t_gone "$unit"
+t_check "restored edit kept, disabled" grep -qx '# my tweak' "$unit.disabled-by-dxbh-evolution-mail"
+rm -rf "$bk" "$unit"*
 
 # Restoring never overwrites: with both the original and the alternate name
 # taken, the user's file stays in the backup dir, and so does any file there

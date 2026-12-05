@@ -92,6 +92,16 @@ t_check "old build pruned" t_gone "$opt/$(printf 'a%.0s' {1..64})"
 t_check "previous build kept" test -d "$opt/$hash"
 t_check "active build kept" test -d "$opt/$hash2"
 t_check "other folders left alone" test -d "$opt/not-a-lockhash"
+# A build a running process still maps is not pruned.
+old="$opt/$(printf 'b%.0s' {1..64})"
+mkdir -p "$old/lib" && cp "$(command -v sleep)" "$old/lib/sleeper"
+"$old/lib/sleeper" 30 & sleeper=$!
+sleep 0.3
+"$ctl" activate >/dev/null 2>&1
+t_check "build in use is kept" test -d "$old"
+kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null
+"$ctl" activate >/dev/null 2>&1
+t_check "build pruned once unused" t_gone "$old"
 unset DXBH_EVOLUTION_MAIL_LOCK_FILE
 
 t_done
