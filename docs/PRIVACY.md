@@ -71,10 +71,14 @@ Disturb, so turn the sound off in Mail settings if you need silence.
 ## Files outside the plugin folder
 
 Everything the plugin writes outside its own folder is listed in
-`~/.local/state/dxbh-evolution-mail/install.json` with a sha256, and removed
-on teardown: the build prefix, sources and build tree, the
+`~/.local/state/dxbh-evolution-mail/install.json` (files with a sha256) and
+removed on teardown: the build prefix, sources and build tree, the
 `~/.local/bin/evolution-mail` wrapper, desktop file, icon, D-Bus service files,
 user units, the state folder and the dconf path `/org/dxbh/evolution-mail/`.
+A file you edited after install is kept. Your own files that activation set
+aside are put back from `~/.local/state/dxbh-evolution-mail-backup/`; any that
+cannot be put back without overwriting something stay there (see README →
+*Files in your home*).
 None of these contain mail. See README → *Remove* for the full list of what
 is removed and what is kept.
 

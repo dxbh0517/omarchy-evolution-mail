@@ -27,6 +27,7 @@ CONTRACT change agreed by all slices that consume it. Source: PLAN.md §2
 | Build tree | `~/.cache/dxbh-evolution-mail/build/` |
 | State | `~/.local/state/dxbh-evolution-mail/` (`install.json` inventory) |
 | Reaper bundle | `~/.local/state/dxbh-evolution-mail/reaper/` (`reap`, copy of `install.json`, path constants) |
+| Set-aside user files | `~/.local/state/dxbh-evolution-mail-backup/<original path>[.N]` (`backup` entries in `install.json`) |
 | Runtime state | `$XDG_RUNTIME_DIR/dxbh-evolution-mail/state.json`, mode 0600 |
 | Hermetic runtime state | `$XDG_RUNTIME_DIR/dxbh-evolution-mail-test-<pid>/state.json`; override with `DXBH_EVOLUTION_MAIL_STATE_DIR` |
 

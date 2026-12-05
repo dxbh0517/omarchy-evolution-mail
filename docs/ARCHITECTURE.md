@@ -48,9 +48,12 @@ activate`:
 
 1. **doctor** derives the dependency list from the pinned CMake flags
    (CONTRACT "Build flags") and reports masked EDS units (exit 5) and
-   version skew (exit 4). It never installs or unmasks anything.
+   version skew (exit 4). It installs nothing; it unmasks EDS units only with
+   `--unmask-eds --yes`.
 2. **deps** installs missing packages with `omarchy pkg add`, which may ask
-   for `sudo`. This is why setup runs in a floating terminal.
+   for `sudo`. This is why setup runs in a floating terminal. Without a
+   terminal, bootstrap stops with exit 2 and the panel offers
+   **Install packages**.
 3. **fetch** downloads the three tarballs pinned in `upstream/lock.json` and
    checks their sha256. One version for all three components.
 4. **patch** applies `patches/<component>/series` with `git apply --index`
@@ -102,7 +105,7 @@ accepted. After teardown the overrides are gone and packaged units come back.
 There is never a second EDS writer on the same data.
 
 Masked EDS units block setup (exit 5). They are only unmasked after the user
-clicks **Unmask and continue** or runs `doctor --unmask-eds --yes`.
+clicks **Unmask and set up** or runs `doctor --unmask-eds --yes`.
 
 ### Coexistence with packaged Evolution
 
@@ -183,15 +186,23 @@ which is already gone when it runs.
 reaper service when it disappears: `rm -rf` (git-managed remove) or a rename
 to `.<id>.bak.*` (non-git remove). The reaper waits a debounce (3 s) and
 re-checks, so a `plugin update` or a quick re-add never tears down. The
-fallback is a manual `evolution-mail-ctl teardown --yes`. PLAN §8.A also lists
-a daily timer and a launch-time check in the wrapper and the Service; neither
-is implemented yet.
+reaper waits for any running `evolution-mail-ctl` (the ctl lock), and a
+plugins folder that is missing as a whole (an unmounted drive) is not a
+removal. The wrapper also checks at launch: when the plugin folder is gone it
+starts the reaper unit (it does not reap in its own process, since teardown
+stops the unit it may run in). The fallback is a manual
+`evolution-mail-ctl teardown --yes`. PLAN §8.A's daily timer is not
+implemented.
 
 Teardown stops our units, then deletes every path in `install.json` whose
 sha256 still matches what was recorded (a file the user changed is kept and
-reported), removes the prefix, sources, build tree and the
-`/org/dxbh/evolution-mail/` dconf path, reloads systemd and D-Bus, and deletes
-the reaper bundle last. It never touches `~/.config/evolution`,
+reported; a kept unit or D-Bus file that still starts the removed build is
+renamed to `*.disabled-by-dxbh-evolution-mail`), puts back the user's own
+files that activation set aside in `~/.local/state/dxbh-evolution-mail-backup/`
+(never overwriting anything; what cannot be put back stays there), removes the
+prefix, sources, build tree and the `/org/dxbh/evolution-mail/` dconf path,
+reloads systemd and D-Bus, and deletes the state folder with the reaper bundle
+last. It never touches `~/.config/evolution`,
 `~/.local/share/evolution`, `~/.cache/evolution`, the keyring or
 `/org/gnome/evolution/*`.
 

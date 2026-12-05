@@ -9,9 +9,9 @@ Evolution Data Server and Evolution EWS:
   - modules/dxbh-omarchy/**   out-of-tree Evolution module
   - patches/**                patches against upstream Evolution sources
 
-Every file in those trees carries the header
-
-  SPDX-License-Identifier: LGPL-2.1-or-later
+REUSE.toml declares this for both trees. The module's source files also carry
+the header `SPDX-License-Identifier: LGPL-2.1-or-later`; the patch files do not,
+because their exact bytes are part of the build's content hash.
 
 The full license text is in LICENSES/LGPL-2.1-or-later.txt.
 
