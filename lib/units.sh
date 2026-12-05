@@ -69,8 +69,14 @@ plugin_dir=$(printf '%q' "$DX_PLUGIN_DIR")
 reaper=$(printf '%q' "$DX_REAPER_DIR/reap")
 
 # Launch-time reaper check: the plugin was removed while nothing watched.
-if [[ ! -f "\$plugin_dir/manifest.json" && -x "\$reaper" ]]; then
+if [[ ! -f "\$plugin_dir/manifest.json" && -d "\$(dirname "\$plugin_dir")" && -x "\$reaper" ]]; then
   echo "evolution-mail: the Omarchy plugin was removed; cleaning up" >&2
+  # Run the reaper in its own unit: teardown stops dxbh-evolution-mail.service,
+  # which may be what started us, and would kill a reaper in its cgroup.
+  if [[ "\${DXBH_EVOLUTION_MAIL_NO_SYSTEMD:-0}" != 1 ]] && command -v systemctl >/dev/null \\
+     && systemctl --user start --no-block dxbh-evolution-mail-reaper.service 2>/dev/null; then
+    exit 0
+  fi
   exec "\$reaper"
 fi
 if [[ ! -x "\$current/bin/evolution" ]]; then
@@ -177,6 +183,21 @@ dx_systemd_enable() {
   fi
 }
 
+# _dx_prune_prefixes KEEP... — remove built prefixes other than the active
+# and previous ones (each build is ~160 MB). Only lockhash-named folders.
+_dx_prune_prefixes() {
+  local d name k keep
+  for d in "$DX_OPT_ROOT"/*; do
+    [[ -d "$d" && ! -L "$d" ]] || continue
+    name="$(basename "$d")"
+    [[ "$name" =~ ^[0-9a-f]{64}$ ]] || continue
+    keep=0
+    for k in "$@"; do [[ -n "$k" && "$name" == "$k" ]] && keep=1; done
+    ((keep)) && continue
+    rm -rf -- "$d" && dx_info "removed old build $name"
+  done
+}
+
 # dx_activate LOCKHASH — point `current` at a completed prefix and write
 # every integration file.
 dx_activate() {
@@ -186,6 +207,11 @@ dx_activate() {
     || dx_die "$DX_EXIT_BUILD" "no completed build at $prefix; run: evolution-mail-ctl build"
   dx_prefix_verified "$prefix" \
     || dx_die "$DX_EXIT_BUILD" "$prefix was built before sources were verified; run: evolution-mail-ctl build"
+
+  # The reaper may have run while a build held the lock: do not reinstall
+  # integration for a plugin that is gone.
+  [[ -f "$DX_PLUGIN_DIR/manifest.json" ]] \
+    || dx_die "$DX_EXIT_ERROR" "plugin folder $DX_PLUGIN_DIR is gone; not activating"
 
   dx_inv_init
   prev="$(dx_installed_lockhash)"
@@ -201,5 +227,6 @@ dx_activate() {
   dx_install_integration "$prefix"
   dx_write_reaper_bundle
   dx_systemd_enable
+  _dx_prune_prefixes "$hash" "$(dx_inv_get previousLockhash)"
   dx_info "active: $prefix"
 }

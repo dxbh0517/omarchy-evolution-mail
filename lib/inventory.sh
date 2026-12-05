@@ -15,9 +15,10 @@
 #                  {"type":"backup","path":"...","target":"<where the user's
 #                   own file was set aside>"} ] }
 #
-# A path we write that already held a file we did not write (the user's own
-# launcher or unit override) is moved to $DX_STATE_DIR/backup first and put
-# back by teardown, so nothing of the user's is overwritten or lost.
+# A path we write that holds anything but our own unedited file (the user's
+# own launcher or unit override, or our file edited since) is moved to
+# $DX_BACKUP_DIR first and put back by teardown, so nothing of the user's is
+# overwritten or lost. A path can have several backups (FILE, FILE.1, ...).
 #
 # Needs DX_INVENTORY. Used by both the ctl and the reaper bundle.
 
@@ -57,7 +58,9 @@ dx_inv_add() {
     *) dx_die "$DX_EXIT_ERROR" "inventory: bad entry type $type" ;;
   esac
   _dx_inv_write '
-    .entries = ([.entries[] | select(.path != $p or ((.type == "backup") != ($t == "backup")))] +
+    .entries = ([.entries[] | select(
+        if $t == "backup" then (.type != "backup" or .target != $g)
+        else (.path != $p or .type == "backup") end)] +
       [ {type: $t, path: $p}
         + (if $t == "file" then {sha256: $s} else {} end)
         + (if $t == "link" or $t == "backup" then {target: $g} else {} end) ])
@@ -90,21 +93,29 @@ dx_inv_entries() {
   jq -r '.entries[] | [.type, .path, (.sha256 // ""), (.target // "")] | join("\u001f")' "$file"
 }
 
-# _dx_inv_preserve DEST — set aside a file at DEST that is not ours (no
-# inventory entry for it) and record where, before we write DEST.
+# _dx_inv_preserve DEST — before we write DEST, set aside whatever is there
+# unless it is our own file, unchanged since we wrote it. The backup entry is
+# recorded before the move, so an interrupted run never leaves a backup that
+# teardown does not know about (restore skips an entry whose backup is absent).
 _dx_inv_preserve() {
-  local dest="$1" bak
+  local dest="$1" bak n=0 sha
   [[ -e "$dest" || -L "$dest" ]] || return 0
-  if [[ -s "$DX_INVENTORY" ]] \
-     && jq -e --arg p "$dest" 'any(.entries[]; .path == $p and .type == "file")' "$DX_INVENTORY" >/dev/null; then
-    return 0
+  if [[ -f "$dest" && ! -L "$dest" && -s "$DX_INVENTORY" ]]; then
+    sha="$(dx_sha256 "$dest")"
+    if jq -e --arg p "$dest" --arg s "$sha" \
+         'any(.entries[]; .path == $p and .type == "file" and .sha256 == $s)' "$DX_INVENTORY" >/dev/null; then
+      return 0
+    fi
   fi
-  [[ -d "$dest" && ! -L "$dest" ]] && dx_die "$DX_EXIT_CONFLICT" "$dest is a directory; not replacing it"
-  bak="$DX_STATE_DIR/backup$dest"
-  [[ -e "$bak" || -L "$bak" ]] && dx_die "$DX_EXIT_CONFLICT" "a backup of $dest already exists at $bak; not replacing $dest"
+  [[ -d "$dest" && ! -L "$dest" ]] && dx_die "$DX_EXIT_ERROR" "$dest is a directory; not replacing it"
+  bak="$DX_BACKUP_DIR$dest"
+  while [[ -e "$bak" || -L "$bak" ]]; do
+    n=$((n + 1))
+    bak="$DX_BACKUP_DIR$dest.$n"
+  done
   mkdir -p "$(dirname "$bak")"
-  mv -- "$dest" "$bak"
   dx_inv_add backup "$dest" "$bak"
+  mv -- "$dest" "$bak"
   dx_warn "your existing $dest was moved to $bak; it is put back when the plugin is removed"
 }
 
