@@ -13,9 +13,6 @@ Every file in those trees carries the header
 
   SPDX-License-Identifier: LGPL-2.1-or-later
 
-The full license text is published by the Free Software Foundation at
-https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt and ships with the
-upstream Evolution sources (COPYING) that the bootstrap downloads and verifies
-against upstream/lock.json.
+The full license text is in LICENSES/LGPL-2.1-or-later.txt.
 
 Everything else in this repository is MIT licensed; see LICENSE.

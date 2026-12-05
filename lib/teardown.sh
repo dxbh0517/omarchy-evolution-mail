@@ -65,6 +65,24 @@ _dx_td_reload() {
   fi
 }
 
+# _dx_td_restore MODE PATH BACKUP — move the user's file back from our backup
+# dir; beside ours when ours is still there (edited since install, so kept).
+_dx_td_restore() {
+  local mode="$1" path="$2" bak="$3" dest="$2"
+  if [[ "$bak" != "$DX_STATE_DIR/backup$path" ]]; then
+    _dx_td_say refused "$bak"
+    return 0
+  fi
+  [[ -e "$bak" || -L "$bak" ]] || return 0
+  if [[ "$mode" != apply ]]; then
+    _dx_td_say restore "$dest"
+    return 0
+  fi
+  [[ -e "$path" || -L "$path" ]] && dest="$path.orig-before-dxbh-evolution-mail"
+  mkdir -p -- "$(dirname "$dest")"
+  mv -- "$bak" "$dest" && _dx_td_say restored "$dest"
+}
+
 # dx_teardown MODE [INVENTORY] — MODE is dry or apply. Returns 0; prints one
 # line per path. Files edited since install are reported as "kept".
 dx_teardown() {
@@ -80,7 +98,7 @@ dx_teardown() {
 
   local i
   for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
-    IFS=$'\t' read -r type path sha target <<<"${rows[i]}"
+    IFS=$'\x1f' read -r type path sha target <<<"${rows[i]}"
     if ! dx_td_allowed "$path"; then
       _dx_td_say refused "$path"
       continue
@@ -108,7 +126,10 @@ dx_teardown() {
           fi
         fi
         ;;
+      backup) ;;  # restored below, once every file of ours is gone
       dir)
+        # The state dir holds the backups; it goes last, after they are back.
+        [[ "$path" == "$DX_STATE_DIR" ]] && continue
         if [[ -d "$path" ]]; then
           if dx_td_dir_allowed "$path"; then
             _dx_td_rm "$mode" dir "$path"
@@ -125,6 +146,14 @@ dx_teardown() {
         fi
         ;;
     esac
+  done
+
+  # Put back the user's own files that were set aside at install.
+  for ((i = ${#rows[@]} - 1; i >= 0; i--)); do
+    IFS=$'\x1f' read -r type path sha target <<<"${rows[i]}"
+    [[ "$type" == backup ]] || continue
+    dx_td_allowed "$path" || continue
+    _dx_td_restore "$mode" "$path" "$target"
   done
 
   # Our namespaced trees, even if a crash kept them out of install.json.
