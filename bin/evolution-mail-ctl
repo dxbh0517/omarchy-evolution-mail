@@ -95,6 +95,8 @@ doctor_json() {
   if [[ "$(jq --arg v "$(dx_lock_version)" '[.[]] | length > 0 and any(. != $v)' <<<"$versions")" == true ]]; then
     skew=true
   fi
+  local verified=true
+  [[ -z "$installed" ]] || dx_prefix_verified "$DX_CURRENT" || verified=false
   if ((missing_n > 0)); then rc=$DX_EXIT_DEPS
   elif ((masks_n > 0)); then rc=$DX_EXIT_MASKED
   elif [[ "$skew" == true ]]; then rc=$DX_EXIT_SKEW
@@ -104,7 +106,7 @@ doctor_json() {
     --argjson deps "$deps" --argjson masks "$masks" --argjson v "$versions" \
     --arg lockv "$(dx_lock_version)" --arg hash "$hash" --arg inst "$installed" \
     --arg display "$display" --argjson packaged "$packaged" --argjson skew "$skew" \
-    --arg prefix "$DX_CURRENT" --argjson rc "$rc" --argjson pkgs "$(dx_missing_packages "$with_tests" | json_lines)" '
+    --arg prefix "$DX_CURRENT" --argjson rc "$rc" --argjson verified "$verified" --argjson pkgs "$(dx_missing_packages "$with_tests" | json_lines)" '
     {
       ok: ($rc == 0),
       exitCode: $rc,
@@ -124,7 +126,7 @@ doctor_json() {
       skew: $skew,
       lockhash: $hash,
       installedLockhash: (if $inst == "" then null else $inst end),
-      rebuildAvailable: ($inst != "" and $inst != $hash),
+      rebuildAvailable: ($inst != "" and ($inst != $hash or ($verified | not))),
       prefix: $prefix,
       display: $display,
       packagedEvolution: $packaged
@@ -189,18 +191,21 @@ cmd_status() {
       running=true
     fi
   fi
-  local hash inst
+  local hash inst verified=true
   hash="$(dx_lockhash)"
   inst="$(dx_installed_lockhash)"
+  # A build from before sources were verified is offered for rebuild.
+  [[ -z "$inst" ]] || dx_prefix_verified "$DX_CURRENT" || verified=false
   local out
   out="$(jq -n --arg hash "$hash" --arg inst "$inst" --argjson running "$running" \
     --argjson unread "${unread:-0}" --arg prefix "$DX_CURRENT" --arg state "$state" \
+    --argjson verified "$verified" \
     --argjson complete "$([[ -n "$inst" && -f "$DX_CURRENT/.dxbh-complete" ]] && echo true || echo false)" '
     { installed: $complete,
       state: (if $complete | not then "setup" elif $running then (if $unread > 0 then "unread" else "idle" end) else "stopped" end),
       lockhash: $hash,
       installedLockhash: (if $inst == "" then null else $inst end),
-      rebuildAvailable: ($inst != "" and $inst != $hash),
+      rebuildAvailable: ($inst != "" and ($inst != $hash or ($verified | not))),
       running: $running, unreadTotal: $unread, prefix: $prefix, stateFile: $state }')"
   if ((json)); then
     printf '%s\n' "$out"
@@ -232,13 +237,10 @@ cmd_deps() {
     return 0
   fi
   if ((install)); then
-    if dx_have omarchy; then
-      # shellcheck disable=SC2086
-      omarchy pkg add $pkgs
-    else
-      # shellcheck disable=SC2086
-      sudo pacman -S --needed $pkgs
-    fi
+    # Packages go through Omarchy only; there is no direct sudo fallback.
+    dx_have omarchy || dx_die "$DX_EXIT_DEPS" "the omarchy command is required to install: $pkgs"
+    # shellcheck disable=SC2086
+    omarchy pkg add $pkgs
     [[ -z "$(dx_missing_packages "$with_tests")" ]] || dx_die "$DX_EXIT_DEPS" "still missing: $(dx_missing_packages "$with_tests" | tr '\n' ' ')"
     return 0
   fi
@@ -329,11 +331,13 @@ cmd_rollback() {
   local prev cur d
   cur="$(dx_installed_lockhash)"
   prev="$(dx_inv_get previousLockhash)"
-  if [[ -z "$prev" || ! -f "$(dx_prefix_for "$prev")/.dxbh-complete" ]]; then
+  if [[ -z "$prev" || ! -f "$(dx_prefix_for "$prev")/.dxbh-complete" ]] \
+     || ! dx_prefix_verified "$(dx_prefix_for "$prev")"; then
     prev=""
     while IFS= read -r d; do
       d="$(basename "$d")"
-      [[ "$d" != "$cur" && -f "$DX_OPT_ROOT/$d/.dxbh-complete" ]] && { prev="$d"; break; }
+      [[ "$d" != "$cur" && -f "$DX_OPT_ROOT/$d/.dxbh-complete" ]] \
+        && dx_prefix_verified "$DX_OPT_ROOT/$d" && { prev="$d"; break; }
     done < <(find "$DX_OPT_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2-)
   fi
   [[ -n "$prev" ]] || dx_die "$DX_EXIT_ERROR" "no previous build to roll back to"

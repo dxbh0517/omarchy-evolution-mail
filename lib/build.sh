@@ -188,6 +188,21 @@ _dx_build_module() {
   ninja -C "$bdir" -j "$jobs" && ninja -C "$bdir" install
 }
 
+# _dx_prefix_prepare PREFIX — a prefix that only ever received installs from
+# verified trees. One without provenance is discarded, not built over: ninja
+# install would leave files the unverified build added (e.g. an extra module
+# Evolution loads from lib/evolution/modules) in place.
+_dx_prefix_prepare() {
+  local prefix="$1"
+  dx_prefix_verified "$prefix" && return 0
+  if [[ -e "$prefix" || -L "$prefix" ]]; then
+    dx_warn "discarding $prefix: it was built before sources were verified"
+    rm -rf -- "$prefix"
+  fi
+  mkdir -p "$prefix"
+  printf '%s\n' "$DX_SRC_MARKER_FORMAT" >"$prefix/.dxbh-provenance"
+}
+
 # dx_build COMPONENT|all JOBS WITH_TESTS — exit 2 on missing deps, 3 on failure.
 dx_build() {
   local only="$1" jobs="$2" with_tests="$3" hash prefix c missing
@@ -196,7 +211,8 @@ dx_build() {
 
   hash="$(dx_lockhash)"
   prefix="$(dx_prefix_for "$hash")"
-  mkdir -p "$prefix" "$DX_BUILD_DIR"
+  _dx_prefix_prepare "$prefix"
+  mkdir -p "$DX_BUILD_DIR"
   dx_inv_add dir "$DX_OPT_ROOT"
   dx_inv_add dir "$DX_CACHE_DIR"
   export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:$prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
