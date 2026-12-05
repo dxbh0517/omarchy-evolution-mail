@@ -70,6 +70,17 @@ dx_src_hash() {
   } | sha256sum | cut -d' ' -f1
 }
 
+# Marker written into a source tree (.dxbh-patched) after a verified
+# extraction and a clean series apply. The first line names the format; trees
+# from releases that did not verify the tarball before every extraction carry
+# a bare hash and never match, so they are re-extracted, not reused.
+DX_SRC_MARKER_FORMAT="dxbh-src/2 sha256-verified-extract"
+
+# dx_src_marker COMPONENT — the exact marker contents a current tree carries.
+dx_src_marker() {
+  printf '%s\n%s\n' "$DX_SRC_MARKER_FORMAT" "$(dx_src_hash "$1")"
+}
+
 dx_prefix_for() { printf '%s/%s' "$DX_OPT_ROOT" "$1"; }
 
 # Lockhash of the prefix `current` points at, or empty.

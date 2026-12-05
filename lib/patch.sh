@@ -48,23 +48,40 @@ dx_apply_series() {
 
 dx_src_tree() { printf '%s/%s-%s' "$DX_SRC_DIR" "$1" "$(dx_lock_version)"; }
 
-# Unpack each component fresh and apply its series. Skips a tree already
-# patched for the same lock and series (dx_src_hash). Unchanged files keep
-# the tarball's mtimes, so an incremental build recompiles only what the
-# changed patches touch.
+# dx_src_current COMPONENT — 0 when the tree carries the current marker:
+# extracted from a sha-verified tarball, patched for this lock and series.
+dx_src_current() {
+  local m
+  m="$(dx_src_tree "$1")/.dxbh-patched"
+  [[ -f "$m" && ! -L "$m" ]] && [[ "$(<"$m")" == "$(dx_src_marker "$1")" ]]
+}
+
+# Unpack each component fresh and apply its series. Skips a tree whose marker
+# is current (dx_src_current). Unchanged files keep the tarball's mtimes, so
+# an incremental build recompiles only what the changed patches touch.
+#
+# A tree without a current-format marker (none, or one written before every
+# extraction was verified) is not trusted for anything: it is replaced, and
+# the component's build directory goes too, since ninja would otherwise keep
+# objects compiled from it whenever they are newer than the fresh sources.
 dx_patch_all() {
-  local c dir hash
+  local c dir marker
   mkdir -p "$DX_SRC_DIR"
   while IFS= read -r c; do
     dir="$(dx_src_tree "$c")"
-    hash="$(dx_src_hash "$c")"
-    if [[ -f "$dir/.dxbh-patched" && "$(<"$dir/.dxbh-patched")" == "$hash" ]]; then
+    marker="$dir/.dxbh-patched"
+    if dx_src_current "$c"; then
       printf 'patched %s (up to date)\n' "$c"
       continue
     fi
+    if [[ ! -f "$marker" || -L "$marker" ]] || [[ "$(head -n1 -- "$marker")" != "$DX_SRC_MARKER_FORMAT" ]]; then
+      [[ -e "$dir" ]] && dx_log "re-extracting $c: source tree has no verified-extract marker"
+      rm -rf -- "${DX_BUILD_DIR:?}/$c"
+    fi
     dx_unpack "$c" "$dir"
     dx_apply_series "$dir" "$c" || dx_die "$DX_EXIT_BUILD" "patch series for $c does not apply"
-    printf '%s\n' "$hash" >"$dir/.dxbh-patched"
+    dx_src_marker "$c" >"$marker.tmp"
+    mv -f -- "$marker.tmp" "$marker"
     printf 'patched %s (%d patches)\n' "$c" "$(dx_series "$c" | wc -l)"
   done < <(dx_lock_components)
 }

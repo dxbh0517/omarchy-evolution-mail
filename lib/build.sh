@@ -146,8 +146,9 @@ _dx_cmake_component() {
   local c="$1" prefix="$2" jobs="$3" with_tests="$4" src bdir
   local -a flags
   src="$(dx_src_tree "$c")"
-  [[ -f "$src/.dxbh-patched" ]] \
-    || dx_die "$DX_EXIT_BUILD" "sources for $c not present; run: evolution-mail-ctl fetch && evolution-mail-ctl patch"
+  # Only a tree from a verified extraction, patched for this lock and series.
+  dx_src_current "$c" \
+    || dx_die "$DX_EXIT_BUILD" "sources for $c missing, stale or not from a verified extraction; run: evolution-mail-ctl fetch && evolution-mail-ctl patch"
   bdir="$DX_BUILD_DIR/$c"
   read -r -a flags <<<"$(dx_flags_for "$c")"
   flags+=(
