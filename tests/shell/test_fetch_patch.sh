@@ -163,4 +163,44 @@ t_check "altered cached tarball removed" t_gone "$tarball"
 t_eq "existing tree left alone" "$(cat "$tree/.dxbh-patched")" "$before"
 unset DXBH_EVOLUTION_MAIL_TARBALL_DIR
 
+# Trees marked by a release that did not verify before extracting are not
+# trusted: patch re-extracts them and drops their build dir, and build refuses
+# any tree without the current verified-extract marker.
+export DXBH_EVOLUTION_MAIL_TARBALL_DIR="$mirror"
+mklock "$sha"
+"$ctl" fetch >/dev/null 2>&1
+printf '0001-two.patch\n' >"$T_ROOT/patches/fakecomp/series"
+"$ctl" patch >/dev/null 2>&1
+t_eq "marker names the verified-extract format" "$(head -n1 "$tree/.dxbh-patched")" "dxbh-src/2 sha256-verified-extract"
+legacy="$(sed -n 2p "$tree/.dxbh-patched")"
+build_dir="${XDG_CACHE_HOME:-$HOME/.cache}/dxbh-evolution-mail/build/fakecomp"
+src_current() {
+  bash -c 'set -euo pipefail; DX_REPO="$1"
+    for l in log paths lock inventory fetch patch build; do . "$DX_REPO/lib/$l.sh"; done
+    dx_paths_init; dx_src_current fakecomp' _ "$plugin"
+}
+t_check "fresh tree is current" src_current
+printf 'planted\n' >"$tree/hello.txt"
+printf '%s\n' "$legacy" >"$tree/.dxbh-patched"
+mkdir -p "$build_dir" && : >"$build_dir/stale.o"
+t_check "legacy-marked tree is not current" t_not src_current
+out="$("$ctl" patch 2>&1)"; rc=$?
+t_eq "patch replaces a legacy-marked tree" "$rc" 0
+t_check "legacy tree is re-extracted, not reused" t_not grep -q 'up to date' <<<"$out"
+t_eq "planted content gone" "$(sed -n 2p "$tree/hello.txt")" "line 2"
+t_check "build dir from the legacy tree removed" t_gone "$build_dir"
+t_check "re-extracted tree is current" src_current
+mkdir -p "$build_dir" && : >"$build_dir/kept.o"
+printf '# again\n0001-two.patch\n' >"$T_ROOT/patches/fakecomp/series"
+"$ctl" patch >/dev/null 2>&1
+t_check "series edit keeps the build dir of a verified tree" test -f "$build_dir/kept.o"
+printf '%s\n' "$legacy" >"$tree/.dxbh-patched"
+out="$(bash -c 'set -euo pipefail; DX_REPO="$1"
+  for l in log paths lock inventory fetch patch build; do . "$DX_REPO/lib/$l.sh"; done
+  dx_paths_init; _dx_cmake_component fakecomp "$2" 1 0' _ "$plugin" "$T_ROOT/prefix" 2>&1)"; rc=$?
+t_eq "build refuses a legacy-marked tree" "$rc" 3
+t_check "build names the reason" grep -q "not from a verified extraction" <<<"$out"
+rm -rf "$build_dir"
+unset DXBH_EVOLUTION_MAIL_TARBALL_DIR
+
 t_done

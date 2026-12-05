@@ -14,7 +14,10 @@ at 3.62.2) into your home folder and adds:
 - a **Mail** bar widget with an unread count, a sound on new mail and
   click-through to the message.
 
-Nothing is installed into `/usr`. Packaged Evolution, if present, is left alone.
+Nothing is installed into `/usr`, and packaged Evolution's own files are not
+touched. While the plugin is active, though, its build takes over the
+Evolution launcher and the Evolution Data Server user services in your home
+folder (see *Files in your home* below); removing the plugin hands them back.
 
 ## Install
 
@@ -58,6 +61,20 @@ This clones the plugin into
 If the Evolution Data Server user units are masked, setup stops and shows which
 ones; nothing is unmasked without your explicit confirmation.
 
+## Files in your home
+
+Activation writes these user-level overrides, which take precedence over the
+packaged Evolution while the plugin is active:
+
+- `~/.local/share/applications/org.gnome.Evolution.desktop`
+- `~/.config/systemd/user/evolution-*.service` (plus a `dxbh-evolution-mail.conf`
+  drop-in for each)
+- `~/.local/share/dbus-1/services/org.gnome.evolution.dataserver.*.service`
+
+If you already have your own file at one of these paths, it is not
+overwritten: it is moved to `~/.local/state/dxbh-evolution-mail/backup/`
+(the setup log names each one) and put back when the plugin is removed.
+
 ## Usage
 
 - **Bar widget:** left click toggles the Mail panel (recent unread, Compose,
@@ -91,7 +108,8 @@ services and deletes every file the plugin recorded in its install inventory.
 **Removed:** the build prefix `~/.local/opt/dxbh-evolution-mail/`, the sources
 in `~/.local/src/dxbh-evolution-mail/`, the build tree in
 `~/.cache/dxbh-evolution-mail/`, the `~/.local/bin/evolution-mail` wrapper, our
-desktop file, icon, D-Bus service files and user units, the state folder
+desktop file, icon, D-Bus service files and user units (any file of yours that
+they replaced is put back first), the state folder
 `~/.local/state/dxbh-evolution-mail/`, and the dconf path
 `/org/dxbh/evolution-mail/`.
 
@@ -105,5 +123,7 @@ To tear down by hand without removing the plugin:
 
 ## License
 
-QML, scripts and data: MIT ([LICENSE](LICENSE)). The Evolution module and the
-patch series: LGPL-2.1-or-later ([COPYING.LGPL](COPYING.LGPL)).
+`MIT AND LGPL-2.1-or-later`. QML, scripts and data: MIT ([LICENSE](LICENSE)).
+The Evolution module and the patch series: LGPL-2.1-or-later
+([COPYING.LGPL](COPYING.LGPL), full text in
+[LICENSES/LGPL-2.1-or-later.txt](LICENSES/LGPL-2.1-or-later.txt)).

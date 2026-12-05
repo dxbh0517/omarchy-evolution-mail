@@ -57,6 +57,7 @@ t_fake_prefix() {
   printf '[D-BUS Service]\nName=org.gnome.evolution.dataserver.Sources5\nExec=%s/libexec/evolution-source-registry\n' "$prefix" \
     >"$prefix/share/dbus-1/services/org.gnome.evolution.dataserver.Sources5.service"
   printf 'evolution-data-server 3.62.2\nevolution 3.62.2\nevolution-ews 3.62.2\n' >"$prefix/.dxbh-versions"
+  printf 'dxbh-src/2 sha256-verified-extract\n' >"$prefix/.dxbh-provenance"
   printf '%s\n' "$hash" >"$prefix/.dxbh-complete"
   printf '%s' "$hash"
 }

@@ -184,6 +184,8 @@ dx_activate() {
   prefix="$(dx_prefix_for "$hash")"
   [[ -f "$prefix/.dxbh-complete" ]] \
     || dx_die "$DX_EXIT_BUILD" "no completed build at $prefix; run: evolution-mail-ctl build"
+  dx_prefix_verified "$prefix" \
+    || dx_die "$DX_EXIT_BUILD" "$prefix was built before sources were verified; run: evolution-mail-ctl build"
 
   dx_inv_init
   prev="$(dx_installed_lockhash)"

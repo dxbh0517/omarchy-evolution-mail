@@ -62,4 +62,25 @@ t_rc "rollback succeeds" 0 "$ctl" rollback
 t_eq "rolled back to first prefix" "$(readlink "$HOME/.local/opt/dxbh-evolution-mail/current")" "$hash"
 t_check "rollback refreshed reaper inventory" cmp -s "$XDG_STATE_HOME/dxbh-evolution-mail/install.json" "$XDG_STATE_HOME/dxbh-evolution-mail/reaper/install.json"
 
+# Prefixes built before sources were verified (no .dxbh-provenance) are never
+# activated or rolled back to, status offers a rebuild, and the next build
+# discards them instead of installing over them.
+opt="$HOME/.local/opt/dxbh-evolution-mail"
+rm -f "$opt/$hash2/.dxbh-provenance"
+out="$("$ctl" activate 2>&1)"; rc=$?
+t_eq "activate refuses an unverified prefix" "$rc" 3
+t_check "activate names the reason" grep -q "built before sources were verified" <<<"$out"
+t_rc "rollback skips an unverified prefix" 1 "$ctl" rollback
+t_eq "current unchanged" "$(readlink "$opt/current")" "$hash"
+unset DXBH_EVOLUTION_MAIL_LOCK_FILE
+t_check "verified current needs no rebuild" bash -c "'$ctl' status --json | jq -e '.installed and (.rebuildAvailable | not)' >/dev/null"
+rm -f "$opt/$hash/.dxbh-provenance"
+t_check "unverified current offers a rebuild" bash -c "'$ctl' status --json | jq -e '.installed and .rebuildAvailable' >/dev/null"
+: >"$opt/$hash2/lib/planted.so"
+bash -c 'set -euo pipefail; DX_REPO="$1"
+  for l in log paths lock inventory fetch patch build; do . "$DX_REPO/lib/$l.sh"; done
+  dx_paths_init; _dx_prefix_prepare "$2"' _ "$plugin" "$opt/$hash2" 2>/dev/null
+t_check "build discards an unverified prefix" t_gone "$opt/$hash2/lib/planted.so"
+t_check "fresh prefix carries provenance" grep -qx 'dxbh-src/2 sha256-verified-extract' "$opt/$hash2/.dxbh-provenance"
+
 t_done

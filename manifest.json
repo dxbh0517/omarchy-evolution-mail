@@ -4,7 +4,7 @@
   "name": "Evolution Mail for Omarchy",
   "version": "0.0.1",
   "author": "dxbh0517",
-  "license": "MIT",
+  "license": "MIT AND LGPL-2.1-or-later",
   "description": "A patched GNOME Evolution 3.62.2 built into your home, with an Apple Mail–style layout, its own themes and an Omarchy bar widget for unread mail.",
   "kinds": [
     "service",

@@ -70,6 +70,27 @@ dx_src_hash() {
   } | sha256sum | cut -d' ' -f1
 }
 
+# Marker written into a source tree (.dxbh-patched) after a verified
+# extraction and a clean series apply. The first line names the format; trees
+# from releases that did not verify the tarball before every extraction carry
+# a bare hash and never match, so they are re-extracted, not reused.
+DX_SRC_MARKER_FORMAT="dxbh-src/2 sha256-verified-extract"
+
+# dx_src_marker COMPONENT — the exact marker contents a current tree carries.
+dx_src_marker() {
+  printf '%s\n%s\n' "$DX_SRC_MARKER_FORMAT" "$(dx_src_hash "$1")"
+}
+
+# A prefix carries .dxbh-provenance (the marker format) from the moment it is
+# created by a build that only installs from current-marker trees. A prefix
+# without it was built, at least in part, by a release that did not verify
+# before extracting: it is never activated or rolled back to, status offers a
+# rebuild, and the next build discards it rather than installing over it.
+dx_prefix_verified() {
+  local f="$1/.dxbh-provenance"
+  [[ -f "$f" && ! -L "$f" ]] && [[ "$(<"$f")" == "$DX_SRC_MARKER_FORMAT" ]]
+}
+
 dx_prefix_for() { printf '%s/%s' "$DX_OPT_ROOT" "$1"; }
 
 # Lockhash of the prefix `current` points at, or empty.

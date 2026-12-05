@@ -32,7 +32,9 @@ Column {
     text: "Setup builds GNOME Evolution 3.62.2 and its data server into your home folder. "
       + "It downloads about 25 MB of verified source, uses about 1.5 GB of disk and takes "
       + "10 to 20 minutes. Missing packages are installed with your password in a terminal. "
-      + "Nothing is written to /usr, and removing the plugin removes the build."
+      + "Nothing is written to /usr. While active it takes over the Evolution launcher and "
+      + "data-server services in your home folder; any file of yours there is set aside, "
+      + "not overwritten. Removing the plugin removes the build and puts those files back."
   }
 
   Ui.Button {

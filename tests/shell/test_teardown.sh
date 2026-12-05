@@ -68,4 +68,28 @@ t_check "kept evolution cache" test -f "$XDG_CACHE_HOME/evolution/c"
 t_check "plugin folder untouched" test -f "$plugin/manifest.json"
 t_rc "assert-clean passes after teardown" 0 bash "$T_REPO/tests/shell/dxbh-assert-clean.sh" "$T_ROOT/install.json.copy"
 
+# The user's own files at paths we write are set aside, not overwritten, and
+# come back on teardown: unchanged when ours was removed, beside ours when the
+# user edited ours after install.
+mkdir -p "$apps" "$units"
+t_fake_prefix "$plugin" >/dev/null
+printf 'mine\n' >"$apps/org.gnome.Evolution.desktop"
+printf 'my unit\n' >"$units/evolution-source-registry.service"
+t_rc "activate over the user's own files" 0 "$ctl" activate
+t_check "user launcher replaced while active" t_not grep -qx mine "$apps/org.gnome.Evolution.desktop"
+t_eq "user launcher set aside" "$(cat "$state/backup$apps/org.gnome.Evolution.desktop")" mine
+# shellcheck disable=SC2016  # jq filter
+t_check "backup recorded in inventory" jq -e --arg p "$apps/org.gnome.Evolution.desktop" \
+  'any(.entries[]; .type == "backup" and .path == $p)' "$state/install.json"
+t_rc "re-activate keeps the backup" 0 "$ctl" activate
+t_eq "backup not replaced by our own file" "$(cat "$state/backup$apps/org.gnome.Evolution.desktop")" mine
+printf 'edited\n' >>"$units/evolution-source-registry.service"
+t_check "dry run lists the restore" bash -c "'$ctl' teardown 2>&1 | grep -q 'restore.*org.gnome.Evolution.desktop'"
+t_rc "teardown --yes with backups" 0 "$ctl" teardown --yes
+t_eq "user launcher restored" "$(cat "$apps/org.gnome.Evolution.desktop")" mine
+t_check "edited unit of ours kept" grep -qx edited "$units/evolution-source-registry.service"
+t_eq "user unit restored beside the edited one" \
+  "$(cat "$units/evolution-source-registry.service.orig-before-dxbh-evolution-mail")" "my unit"
+t_check "state dir gone after restore" t_gone "$state"
+
 t_done
