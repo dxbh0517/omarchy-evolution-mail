@@ -307,6 +307,16 @@ cmd_bootstrap() {
   ((yes)) && dargs+=(--yes)
   rc=0
   cmd_doctor "${dargs[@]}" || rc=$?
+  # Setup runs in a terminal: install what is missing (omarchy pkg add may
+  # ask for sudo there) and check again. Without a terminal, stop with 2.
+  if [[ "$rc" == "$DX_EXIT_DEPS" && -t 0 ]]; then
+    local -a iargs=(--install)
+    ((with_tests)) && iargs+=(--with-tests)
+    dx_info "installing missing packages with omarchy pkg add"
+    ( cmd_deps "${iargs[@]}" ) || dx_die "$DX_EXIT_DEPS" "packages were not installed; run: evolution-mail-ctl deps --install"
+    rc=0
+    cmd_doctor "${dargs[@]}" >/dev/null || rc=$?
+  fi
   case "$rc" in
     0|"$DX_EXIT_SKEW") ;;
     "$DX_EXIT_DEPS") dx_die "$DX_EXIT_DEPS" "missing dependencies; run: evolution-mail-ctl deps --install" ;;
