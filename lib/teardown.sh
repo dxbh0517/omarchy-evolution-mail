@@ -65,29 +65,55 @@ _dx_td_reload() {
   fi
 }
 
-# _dx_td_restore MODE PATH BACKUP — move the user's file back from our backup
-# dir; beside ours when ours is still there (edited since install, so kept).
+# _dx_td_place SRC DEST — move SRC to DEST only while DEST is free, never
+# replacing anything there. A copy staged in DEST's folder is hard-linked into
+# place: link(2) fails on an existing name, so a file that appears at DEST
+# meanwhile is not overwritten either. SRC is removed only once DEST holds it.
+_dx_td_place() {
+  local src="$1" dest="$2" dir stage
+  [[ -e "$dest" || -L "$dest" ]] && return 1
+  dir="$(dirname -- "$dest")"
+  mkdir -p -- "$dir" 2>/dev/null || return 1
+  stage="$(mktemp -d -- "$dir/.dxbh-evolution-mail-restore.XXXXXX" 2>/dev/null)" || return 1
+  if cp -a -- "$src" "$stage/f" 2>/dev/null && ln -P -- "$stage/f" "$dest" 2>/dev/null; then
+    rm -rf -- "$stage"
+    rm -f -- "$src"
+    return 0
+  fi
+  rm -rf -- "$stage"
+  return 1
+}
+
+# _dx_td_restore MODE PATH BACKUP — put the user's file back from our backup
+# dir: at PATH, else beside it when PATH is taken (our file, edited since
+# install, was kept). When both names are taken the backup stays where it is
+# and dx_teardown keeps the backup dir; `unrestored` counts those.
 _dx_td_restore() {
-  local mode="$1" path="$2" bak="$3" dest="$2"
+  local mode="$1" path="$2" bak="$3" alt="$2.orig-before-dxbh-evolution-mail" dest
   if [[ "$bak" != "$DX_STATE_DIR/backup$path" ]]; then
     _dx_td_say refused "$bak"
     return 0
   fi
   [[ -e "$bak" || -L "$bak" ]] || return 0
   if [[ "$mode" != apply ]]; then
-    _dx_td_say restore "$dest"
+    _dx_td_say restore "$path (or $alt if taken)"
     return 0
   fi
-  [[ -e "$path" || -L "$path" ]] && dest="$path.orig-before-dxbh-evolution-mail"
-  mkdir -p -- "$(dirname "$dest")"
-  mv -- "$bak" "$dest" && _dx_td_say restored "$dest"
+  for dest in "$path" "$alt"; do
+    if _dx_td_place "$bak" "$dest"; then
+      _dx_td_say restored "$dest"
+      return 0
+    fi
+  done
+  _dx_td_say kept "$bak ($path and $alt are taken)"
+  unrestored=$((unrestored + 1))
 }
 
 # dx_teardown MODE [INVENTORY] — MODE is dry or apply. Returns 0; prints one
 # line per path. Files edited since install are reported as "kept".
 dx_teardown() {
   local mode="$1" inv="${2:-$DX_INVENTORY}"
-  local type path sha target kept=0
+  local type path sha target kept=0 unrestored=0
   local -a rows=()
 
   _dx_td_units "$mode"
@@ -181,9 +207,17 @@ dx_teardown() {
     _dx_td_say reset "dconf /org/dxbh/evolution-mail/"
   fi
 
-  # State dir (install.json + reaper bundle) goes last.
+  # State dir (install.json + reaper bundle) goes last. Backups that could
+  # not be put back stay in its backup/ folder; everything else goes.
   if [[ -d "$DX_STATE_DIR" ]] && dx_td_dir_allowed "$DX_STATE_DIR"; then
-    _dx_td_rm "$mode" dir "$DX_STATE_DIR"
+    if ((unrestored > 0)); then
+      find "$DX_STATE_DIR" -mindepth 1 -maxdepth 1 ! -name backup -exec rm -rf -- {} +
+      find "$DX_STATE_DIR/backup" -depth -mindepth 1 -type d -empty -delete 2>/dev/null
+      _dx_td_say kept "$DX_STATE_DIR/backup"
+      dx_warn "$unrestored file(s) of yours could not be put back; they are in $DX_STATE_DIR/backup"
+    else
+      _dx_td_rm "$mode" dir "$DX_STATE_DIR"
+    fi
   fi
 
   if ((kept > 0)); then

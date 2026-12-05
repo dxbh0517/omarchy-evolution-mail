@@ -91,5 +91,26 @@ t_check "edited unit of ours kept" grep -qx edited "$units/evolution-source-regi
 t_eq "user unit restored beside the edited one" \
   "$(cat "$units/evolution-source-registry.service.orig-before-dxbh-evolution-mail")" "my unit"
 t_check "state dir gone after restore" t_gone "$state"
+t_check "no restore staging left" bash -c "! ls -A '$apps' '$units' | grep -q dxbh-evolution-mail-restore"
+
+# Restoring never overwrites: with both the original and the alternate name
+# taken, the user's file stays in the backup dir and nothing else is lost.
+t_fake_prefix "$plugin" >/dev/null
+rm -f "$units/evolution-source-registry.service"*
+printf 'my unit\n' >"$units/evolution-source-registry.service"
+t_rc "activate over the user's unit again" 0 "$ctl" activate
+printf 'edited\n' >>"$units/evolution-source-registry.service"
+printf 'unrelated\n' >"$units/evolution-source-registry.service.orig-before-dxbh-evolution-mail"
+out="$("$ctl" teardown --yes 2>&1)"; rc=$?
+t_eq "teardown with no free restore name" "$rc" 0
+t_eq "unrelated file at the alternate name untouched" \
+  "$(cat "$units/evolution-source-registry.service.orig-before-dxbh-evolution-mail")" unrelated
+t_check "edited unit of ours kept again" grep -qx edited "$units/evolution-source-registry.service"
+t_eq "user unit kept in the backup dir" \
+  "$(cat "$state/backup$units/evolution-source-registry.service")" "my unit"
+t_check "teardown says where the backup is" grep -q "could not be put back" <<<"$out"
+t_check "only the backup dir is left in state" bash -c "[[ \"\$(ls -A '$state')\" == backup ]]"
+t_check "reaper bundle gone" t_gone "$state/reaper"
+rm -rf "$state" "$units/evolution-source-registry.service"*
 
 t_done

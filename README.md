@@ -74,6 +74,9 @@ packaged Evolution while the plugin is active:
 If you already have your own file at one of these paths, it is not
 overwritten: it is moved to `~/.local/state/dxbh-evolution-mail/backup/`
 (the setup log names each one) and put back when the plugin is removed.
+Restoring never overwrites anything: if the original name is taken again it
+goes next to it as `<name>.orig-before-dxbh-evolution-mail`, and if that is
+taken too it stays in the backup folder, which removal then keeps.
 
 ## Usage
 
