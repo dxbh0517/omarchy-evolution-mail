@@ -136,4 +136,24 @@ t_check "teardown says where the backups are" grep -q "could not be put back" <<
 t_check "state dir gone" t_gone "$state"
 rm -rf "$bk" "$launcher"*
 
+# A directory appearing at the restore path after the free-name check is not
+# linked into: the backup stays unless that exact path received it.
+race="$T_ROOT/race"
+mkdir -p "$race"
+printf 'mine\n' >"$race/bak"
+ln -s /nonexistent "$race/linkbak"
+rc=0
+out="$(RACE_DIR="$race/bak.dest" bash -c 'set -uo pipefail; DX_REPO="$1"; . "$DX_REPO/lib/log.sh"; . "$DX_REPO/lib/teardown.sh"
+  cp() { command cp "$@" && mkdir -p -- "$RACE_DIR"; }   # races the check
+  _dx_td_place "$2/bak" "$2/bak.dest" && echo placed || echo refused' _ "$plugin" "$race")"
+t_eq "restore refused when a directory appears" "$out" refused
+t_eq "backup kept after the race" "$(cat "$race/bak")" mine
+t_check "nothing linked inside the directory" bash -c "[[ -z \"\$(ls -A '$race/bak.dest')\" ]]"
+out="$(bash -c 'set -uo pipefail; DX_REPO="$1"; . "$DX_REPO/lib/log.sh"; . "$DX_REPO/lib/teardown.sh"
+  _dx_td_place "$2/linkbak" "$2/link.dest" && echo placed || echo refused' _ "$plugin" "$race")"
+t_eq "a symlink backup is placed as itself" "$out" placed
+t_eq "restored symlink keeps its target" "$(readlink "$race/link.dest")" /nonexistent
+t_check "symlink backup removed once placed" t_gone "$race/linkbak"
+rm -rf "$race"
+
 t_done

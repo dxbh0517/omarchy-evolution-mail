@@ -82,7 +82,7 @@ dx_patch_all() {
     dx_apply_series "$dir" "$c" || dx_die "$DX_EXIT_BUILD" "patch series for $c does not apply"
     rm -f -- "$marker.tmp"
     dx_src_marker "$c" >"$marker.tmp"
-    mv -f -- "$marker.tmp" "$marker"
+    mv -fT -- "$marker.tmp" "$marker"
     printf 'patched %s (%d patches)\n' "$c" "$(dx_series "$c" | wc -l)"
   done < <(dx_lock_components)
 }

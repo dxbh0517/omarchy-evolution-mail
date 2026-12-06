@@ -31,7 +31,7 @@ _dx_inv_write() {
   tmp="$(mktemp "$DX_INVENTORY.XXXXXX")"
   if jq "$@" "$filter" "$DX_INVENTORY" >"$tmp"; then
     chmod 0600 "$tmp"
-    mv -f "$tmp" "$DX_INVENTORY"
+    mv -fT -- "$tmp" "$DX_INVENTORY"
   else
     rm -f "$tmp"
     return 1
@@ -115,7 +115,7 @@ _dx_inv_preserve() {
   done
   mkdir -p "$(dirname "$bak")"
   dx_inv_add backup "$dest" "$bak"
-  mv -- "$dest" "$bak"
+  mv -T -- "$dest" "$bak"
   dx_warn "your existing $dest was moved to $bak; it is put back when the plugin is removed"
 }
 
@@ -124,7 +124,7 @@ dx_inv_install_file() {
   local src="$1" dest="$2" mode="${3:-0644}"
   _dx_inv_preserve "$dest"
   mkdir -p "$(dirname "$dest")"
-  install -m "$mode" "$src" "$dest"
+  install -T -m "$mode" "$src" "$dest"
   dx_inv_add file "$dest"
 }
 
@@ -136,7 +136,7 @@ dx_inv_write_file() {
   tmp="$(mktemp "$dest.XXXXXX")"
   cat >"$tmp"
   chmod "$mode" "$tmp"
-  mv -f "$tmp" "$dest"
+  mv -fT -- "$tmp" "$dest" || { rm -f -- "$tmp"; dx_die "$DX_EXIT_ERROR" "could not write $dest"; }
   dx_inv_add file "$dest"
 }
 

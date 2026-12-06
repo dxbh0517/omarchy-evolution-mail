@@ -68,14 +68,18 @@ _dx_td_reload() {
 # _dx_td_place SRC DEST — move SRC to DEST only while DEST is free, never
 # replacing anything there. A copy staged in DEST's folder is hard-linked into
 # place: link(2) fails on an existing name, so a file that appears at DEST
-# meanwhile is not overwritten either. SRC is removed only once DEST holds it.
+# meanwhile is not overwritten either. `ln -T` takes DEST as the exact name,
+# never as a folder to link into (a directory appearing at DEST makes it
+# fail), and SRC is removed only once DEST itself is that same file.
 _dx_td_place() {
   local src="$1" dest="$2" dir stage
   [[ -e "$dest" || -L "$dest" ]] && return 1
   dir="$(dirname -- "$dest")"
   mkdir -p -- "$dir" 2>/dev/null || return 1
   stage="$(mktemp -d -- "$dir/.dxbh-evolution-mail-restore.XXXXXX" 2>/dev/null)" || return 1
-  if cp -a -- "$src" "$stage/f" 2>/dev/null && ln -P -- "$stage/f" "$dest" 2>/dev/null; then
+  # stat without -L: compares the names themselves (also for a symlink).
+  if cp -a -- "$src" "$stage/f" 2>/dev/null && ln -PT -- "$stage/f" "$dest" 2>/dev/null \
+     && [[ "$(stat -c %d:%i -- "$stage/f")" == "$(stat -c %d:%i -- "$dest" 2>/dev/null)" ]]; then
     rm -rf -- "$stage"
     rm -f -- "$src"
     return 0

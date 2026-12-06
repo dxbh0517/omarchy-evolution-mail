@@ -122,14 +122,14 @@ dx_reap "$DX_BUNDLE_DIR/install.json"
 MAIN
   } >"$tmp"
   chmod 0755 "$tmp"
-  mv -f "$tmp" "$DX_REAPER_DIR/reap"
+  mv -fT -- "$tmp" "$DX_REAPER_DIR/reap"
   dx_paths_env >"$DX_REAPER_DIR/paths.env"
   dx_reaper_refresh_inventory
 }
 
 dx_reaper_refresh_inventory() {
   [[ -d "$DX_REAPER_DIR" && -s "$DX_INVENTORY" ]] || return 0
-  install -m 0600 "$DX_INVENTORY" "$DX_REAPER_DIR/install.json"
+  install -T -m 0600 "$DX_INVENTORY" "$DX_REAPER_DIR/install.json"
 }
 
 # ---------------------------------------------------------------------------
