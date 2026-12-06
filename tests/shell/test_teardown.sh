@@ -69,27 +69,71 @@ t_check "plugin folder untouched" test -f "$plugin/manifest.json"
 t_rc "assert-clean passes after teardown" 0 bash "$T_REPO/tests/shell/dxbh-assert-clean.sh" "$T_ROOT/install.json.copy"
 
 # The user's own files at paths we write are set aside, not overwritten, and
-# come back on teardown: unchanged when ours was removed, beside ours when the
-# user edited ours after install.
+# come back on teardown. Backups live beside the state dir, not inside it.
+bk="$XDG_STATE_HOME/dxbh-evolution-mail-backup"
+launcher="$apps/org.gnome.Evolution.desktop"
+unit="$units/evolution-source-registry.service"
 mkdir -p "$apps" "$units"
 t_fake_prefix "$plugin" >/dev/null
-printf 'mine\n' >"$apps/org.gnome.Evolution.desktop"
-printf 'my unit\n' >"$units/evolution-source-registry.service"
+printf 'mine\n' >"$launcher"
+printf 'my unit\n' >"$unit"
 t_rc "activate over the user's own files" 0 "$ctl" activate
-t_check "user launcher replaced while active" t_not grep -qx mine "$apps/org.gnome.Evolution.desktop"
-t_eq "user launcher set aside" "$(cat "$state/backup$apps/org.gnome.Evolution.desktop")" mine
+t_check "user launcher replaced while active" t_not grep -qx mine "$launcher"
+t_eq "user launcher set aside" "$(cat "$bk$launcher")" mine
+t_eq "user unit set aside" "$(cat "$bk$unit")" "my unit"
 # shellcheck disable=SC2016  # jq filter
-t_check "backup recorded in inventory" jq -e --arg p "$apps/org.gnome.Evolution.desktop" \
+t_check "backup recorded in inventory" jq -e --arg p "$launcher" \
   'any(.entries[]; .type == "backup" and .path == $p)' "$state/install.json"
-t_rc "re-activate keeps the backup" 0 "$ctl" activate
-t_eq "backup not replaced by our own file" "$(cat "$state/backup$apps/org.gnome.Evolution.desktop")" mine
-printf 'edited\n' >>"$units/evolution-source-registry.service"
+t_rc "re-activate over our unchanged files" 0 "$ctl" activate
+t_check "no second backup of our own unchanged file" t_gone "$bk$launcher.1"
+# An edit to a file of ours is not overwritten by the next activate either.
+printf 'my edit\n' >>"$launcher"
+t_rc "re-activate over an edited file of ours" 0 "$ctl" activate
+t_check "edited file of ours set aside" grep -qx 'my edit' "$bk$launcher.1"
+t_check "fresh launcher written" t_not grep -qx 'my edit' "$launcher"
+t_eq "first backup untouched" "$(cat "$bk$launcher")" mine
+# An edited unit of ours that still runs our build is kept but disabled.
+printf '# edited\n' >>"$unit"
 t_check "dry run lists the restore" bash -c "'$ctl' teardown 2>&1 | grep -q 'restore.*org.gnome.Evolution.desktop'"
 t_rc "teardown --yes with backups" 0 "$ctl" teardown --yes
-t_eq "user launcher restored" "$(cat "$apps/org.gnome.Evolution.desktop")" mine
-t_check "edited unit of ours kept" grep -qx edited "$units/evolution-source-registry.service"
-t_eq "user unit restored beside the edited one" \
-  "$(cat "$units/evolution-source-registry.service.orig-before-dxbh-evolution-mail")" "my unit"
+t_eq "user's original restored at the path" "$(cat "$launcher")" mine
+t_eq "set-aside edit of ours restored beside it" "$(tail -n1 "$launcher.orig-before-dxbh-evolution-mail")" "my edit"
+t_check "edited unit of ours disabled, not left active" grep -qx '# edited' "$unit.disabled-by-dxbh-evolution-mail"
+t_eq "user unit restored" "$(cat "$unit")" "my unit"
+t_check "backup dir gone once empty" t_gone "$bk"
 t_check "state dir gone after restore" t_gone "$state"
+t_check "no restore staging left" bash -c "! ls -A '$apps' '$units' | grep -q dxbh-evolution-mail-restore"
+rm -f "$launcher"* "$unit"*
+
+# A set-aside edit of one of our units is restored but not left active: it
+# still starts the removed build.
+t_fake_prefix "$plugin" >/dev/null
+t_rc "activate fresh" 0 "$ctl" activate
+printf '# my tweak\n' >>"$unit"
+t_rc "re-activate over an edited unit of ours" 0 "$ctl" activate
+t_check "edited unit set aside" grep -qx '# my tweak' "$bk$unit"
+t_rc "teardown after a set-aside unit edit" 0 "$ctl" teardown --yes
+t_check "no active unit running the removed build" t_gone "$unit"
+t_check "restored edit kept, disabled" grep -qx '# my tweak' "$unit.disabled-by-dxbh-evolution-mail"
+rm -rf "$bk" "$unit"*
+
+# Restoring never overwrites: with both the original and the alternate name
+# taken, the user's file stays in the backup dir, and so does any file there
+# the inventory does not list (e.g. from an interrupted run).
+t_fake_prefix "$plugin" >/dev/null
+printf 'mine\n' >"$launcher"
+t_rc "activate over the user's launcher again" 0 "$ctl" activate
+mkdir -p "$bk/stray" && printf 'x\n' >"$bk/stray/file"
+printf 'edited\n' >>"$launcher"
+printf 'unrelated\n' >"$launcher.orig-before-dxbh-evolution-mail"
+out="$("$ctl" teardown --yes 2>&1)"; rc=$?
+t_eq "teardown with no free restore name" "$rc" 0
+t_eq "unrelated file at the alternate name untouched" "$(cat "$launcher.orig-before-dxbh-evolution-mail")" unrelated
+t_check "edited launcher of ours kept" grep -qx edited "$launcher"
+t_eq "user launcher kept in the backup dir" "$(cat "$bk$launcher")" mine
+t_check "unlisted backup kept" test -f "$bk/stray/file"
+t_check "teardown says where the backups are" grep -q "could not be put back" <<<"$out"
+t_check "state dir gone" t_gone "$state"
+rm -rf "$bk" "$launcher"*
 
 t_done

@@ -26,5 +26,5 @@ lib/, scripts/), tests, data files and documentation in this repository.
 
 The out-of-tree Evolution module (modules/dxbh-omarchy/) and the patch series
 (patches/) are derived from or link against GNOME Evolution and are licensed
-LGPL-2.1-or-later instead. See COPYING.LGPL. Each source file carries an SPDX
-header naming its license.
+LGPL-2.1-or-later instead. See COPYING.LGPL. REUSE.toml declares the license
+of every path; most source files also carry an SPDX header.

@@ -67,3 +67,32 @@ echo "  case: wrapper launch-time check"
   "$HOME/.local/bin/evolution-mail" >/dev/null 2>&1 || true
   t_check "wrapper ran the reaper" t_gone "$HOME/.local/opt/dxbh-evolution-mail"
   t_done ) || exit 1
+
+echo "  case: wrapper hands the reap to the reaper unit"
+( setup_case
+  rm -rf "$PLUGIN"
+  mkdir -p "$T_ROOT/fakebin"
+  printf '#!/bin/sh\necho "$@" >"%s/systemctl.args"\n' "$T_ROOT" >"$T_ROOT/fakebin/systemctl"
+  chmod +x "$T_ROOT/fakebin/systemctl"
+  PATH="$T_ROOT/fakebin:$PATH" DXBH_EVOLUTION_MAIL_NO_SYSTEMD=0 "$HOME/.local/bin/evolution-mail" >/dev/null 2>&1
+  t_check "wrapper started the reaper unit" grep -q -- '--user start --no-block dxbh-evolution-mail-reaper.service' "$T_ROOT/systemctl.args"
+  t_check "wrapper did not reap in its own process" test -L "$HOME/.local/opt/dxbh-evolution-mail/current"
+  t_done ) || exit 1
+
+echo "  case: plugins folder missing as a whole (unmounted)"
+( setup_case
+  mv "$T_ROOT/plugins" "$T_ROOT/unmounted"
+  out="$("$REAP" 2>&1)"
+  t_check "unmounted: no-op" grep -q 'nothing to do' <<<"$out"
+  t_check "unmounted: prefix kept" test -L "$HOME/.local/opt/dxbh-evolution-mail/current"
+  "$HOME/.local/bin/evolution-mail" >/dev/null 2>&1 || true
+  t_check "unmounted: wrapper does not reap" test -L "$HOME/.local/opt/dxbh-evolution-mail/current"
+  mv "$T_ROOT/unmounted" "$T_ROOT/plugins"
+  t_done ) || exit 1
+
+echo "  case: activate refuses once the plugin is gone"
+( setup_case
+  cp -a "$PLUGIN" "$T_ROOT/ctl-copy"
+  rm -f "$T_ROOT/ctl-copy/manifest.json"
+  t_rc "activate without a manifest" 1 "$T_ROOT/ctl-copy/bin/evolution-mail-ctl" activate
+  t_done ) || exit 1

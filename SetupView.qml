@@ -30,7 +30,7 @@ Column {
     font.pixelSize: root.fontTokens.body
     lineHeight: 1.15
     text: "Setup builds GNOME Evolution 3.62.2 and its data server into your home folder. "
-      + "It downloads about 25 MB of verified source, uses about 1.5 GB of disk and takes "
+      + "It downloads about 25 MB of verified source, uses about 1.1 GB of disk and takes "
       + "10 to 20 minutes. Missing packages are installed with your password in a terminal. "
       + "Nothing is written to /usr. While active it takes over the Evolution launcher and "
       + "data-server services in your home folder; any file of yours there is set aside, "

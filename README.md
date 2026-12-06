@@ -33,16 +33,16 @@ This clones the plugin into
 
 - Omarchy 4.5 or newer (`omarchy-shell`, `omarchy pkg`).
 - Build tools and libraries for Evolution 3.62.2. `evolution-mail-ctl doctor`
-  lists what is missing; the first run offers to install it with
-  `omarchy pkg add`:
-  `cmake ninja gcc gperf pkgconf gettext glib2 gobject-introspection vala git
-  curl xz jq itstool shellcheck gtk3 webkit2gtk-4.1 libsoup3 libsecret gcr nss
-  sqlite db libical libgweather-4 gnome-desktop gnome-online-accounts
-  gnome-autoar gsettings-desktop-schemas gspell libcanberra libnotify
-  libphonenumber libpst libytnef libmspack libldap krb5 json-glib libxml2
-  shared-mime-info cmark highlight uhttpmock`.
-- About 2 GB of disk for sources and the build, and 10–20 minutes for the
-  first build.
+  lists what is missing; setup installs it with `omarchy pkg add`:
+  `cmake ninja gcc gperf pkgconf gettext glib2 git jq curl xz libical libsoup3
+  json-glib libsecret nss sqlite libxml2 krb5 gtk3 libcanberra libldap
+  webkit2gtk-4.1 gspell gnome-autoar gnome-desktop gsettings-desktop-schemas
+  shared-mime-info libnotify gcr cmark libytnef libmspack`.
+  With `--with-tests` also `uhttpmock shellcheck`.
+- About 1.1 GB of disk (sources ~290 MB, build tree ~650 MB, installed build
+  ~160 MB), and 10–20 minutes for the first build. Activating a new build
+  removes older ones, keeping the active and the previous build and any
+  build Evolution is still running from.
 
 ## First run
 
@@ -72,8 +72,13 @@ packaged Evolution while the plugin is active:
 - `~/.local/share/dbus-1/services/org.gnome.evolution.dataserver.*.service`
 
 If you already have your own file at one of these paths, it is not
-overwritten: it is moved to `~/.local/state/dxbh-evolution-mail/backup/`
-(the setup log names each one) and put back when the plugin is removed.
+overwritten: it is moved to `~/.local/state/dxbh-evolution-mail-backup/`
+(the setup log names each one) and put back when the plugin is removed. The
+same goes for a file of ours that you edited: the next activation sets your
+edit aside instead of overwriting it.
+Restoring never overwrites anything: if the original name is taken again it
+goes next to it as `<name>.orig-before-dxbh-evolution-mail`, and if that is
+taken too it stays in the backup folder, which removal then keeps.
 
 ## Usage
 
@@ -103,7 +108,10 @@ omarchy plugin remove io.github.dxbh0517.evolution-mail
 ```
 
 Removing the plugin folder triggers a self-contained reaper that stops our
-services and deletes every file the plugin recorded in its install inventory.
+services and deletes every file the plugin recorded in its install inventory,
+except files you edited since install, which are kept. A kept unit or D-Bus
+file that would still start the removed build is renamed to
+`*.disabled-by-dxbh-evolution-mail`.
 
 **Removed:** the build prefix `~/.local/opt/dxbh-evolution-mail/`, the sources
 in `~/.local/src/dxbh-evolution-mail/`, the build tree in
@@ -123,7 +131,8 @@ To tear down by hand without removing the plugin:
 
 ## License
 
-`MIT AND LGPL-2.1-or-later`. QML, scripts and data: MIT ([LICENSE](LICENSE)).
+`MIT AND LGPL-2.1-or-later`, declared per path in [REUSE.toml](REUSE.toml).
+QML, scripts and data: MIT ([LICENSE](LICENSE)).
 The Evolution module and the patch series: LGPL-2.1-or-later
 ([COPYING.LGPL](COPYING.LGPL), full text in
 [LICENSES/LGPL-2.1-or-later.txt](LICENSES/LGPL-2.1-or-later.txt)).

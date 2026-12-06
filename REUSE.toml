@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Licensing by path (https://reuse.software). Files with their own
+# SPDX-License-Identifier header say the same thing.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "dxbh0517"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["patches/**", "modules/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "dxbh0517"
+SPDX-License-Identifier = "LGPL-2.1-or-later"
