@@ -30,7 +30,7 @@ S3_APP_PID=""
 
 s3_require_app() {
   [[ -x "$I_PREFIX/bin/evolution" ]] || i_skip "Evolution not built in $I_PREFIX (milestone M2)"
-  find "$I_PREFIX/lib" -name 'module-dxbh-omarchy.so' -print -quit | grep -q . \
+  grep -q . < <(find "$I_PREFIX/lib" -name 'module-dxbh-omarchy.so' -print -quit) \
     || i_skip "module-dxbh-omarchy not built in $I_PREFIX (milestone M2)"
   [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] || i_skip "no display (skipped-no-display)"
 }
@@ -47,7 +47,7 @@ s3_start_app() {
   S3_APP_PID=$!
   local n
   for n in $(seq 1 150); do
-    if gdbus introspect --session --dest "$S3_BUS" --object-path "$S3_PATH" 2>/dev/null | grep -q "$S3_IFACE"; then
+    if grep -q "$S3_IFACE" < <(gdbus introspect --session --dest "$S3_BUS" --object-path "$S3_PATH" 2>/dev/null); then
       return 0
     fi
     kill -0 "$S3_APP_PID" 2>/dev/null || i_fail "evolution exited early (see $HOME/evolution.log)"
@@ -160,7 +160,7 @@ HttpsHost=127.0.0.1
 HttpsPort=$port
 SRC
 # 2. Session proxy for WebKit's network process.
-if gsettings list-schemas 2>/dev/null | grep -qx org.gnome.system.proxy; then
+if grep -qx org.gnome.system.proxy < <(gsettings list-schemas 2>/dev/null); then
   gsettings set org.gnome.system.proxy mode manual
   gsettings set org.gnome.system.proxy ignore-hosts "[]"
   gsettings set org.gnome.system.proxy.http host 127.0.0.1
