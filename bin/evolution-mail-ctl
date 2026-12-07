@@ -393,7 +393,33 @@ gvariant_str() {
   printf "'%s'" "${s//\'/\\\'}"
 }
 
-cmd_open() { require_installed; setsid -f "$DX_WRAPPER" >/dev/null 2>&1 </dev/null; }
+# Focus-first open (issue #12): when an Evolution Mail window already
+# exists, focus it (across workspaces) instead of launching a duplicate.
+# hyprctl clients decides; omarchy-hyprland-focus-app does the focusing
+# and doubles as the fallback when hyprctl's JSON is unreadable.
+focus_existing_app() {
+  local json="" rc=1
+  if command -v hyprctl >/dev/null 2>&1; then
+    json="$(hyprctl clients -j 2>/dev/null)" && [[ -n "$json" ]] && rc=0
+  fi
+  if ((rc == 0)); then
+    if jq -e '[.[] | select(.class == "org.dxbh.EvolutionMail")] | length > 0' \
+        <<<"$json" >/dev/null 2>&1; then
+      omarchy-hyprland-focus-app org.dxbh.EvolutionMail >/dev/null 2>&1 || true
+      return 0
+    fi
+    return 1
+  fi
+  # No usable client list: hand the decision to the focus wrapper and
+  # treat it as focused when it exits 0.
+  omarchy-hyprland-focus-app org.dxbh.EvolutionMail >/dev/null 2>&1
+}
+
+cmd_open() {
+  require_installed
+  focus_existing_app && return 0
+  setsid -f "$DX_WRAPPER" >/dev/null 2>&1 </dev/null
+}
 
 cmd_compose() {
   require_installed
