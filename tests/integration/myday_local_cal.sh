@@ -128,7 +128,7 @@ gapplication action "$S3_BUS" create-from-remote "'mail'"
 names() {
   gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames
 }
-cal_factory_active() { names | grep -Eq "'org\.gnome\.evolution\.dataserver\.Calendar[0-9]+'"; }
+cal_factory_active() { grep -Eq "'org\.gnome\.evolution\.dataserver\.Calendar[0-9]+'" < <(names); }
 s3_wait_for 20 cal_factory_active || i_fail "the mail window (My Day) never opened a calendar"
 i_ok "My Day opened our calendar factory"
 

@@ -15,7 +15,7 @@ trap i_stop_registry EXIT
 i_eds_bin evolution-source-registry >/dev/null || i_skip "EDS not built in $I_PREFIX (S1 milestone M1)"
 
 for m in module-google-backend module-microsoft365-backend; do
-  find "$I_PREFIX/lib" -name "$m.so" -print -quit | grep -q . || i_fail "registry module missing: $m"
+  grep -q . < <(find "$I_PREFIX/lib" -name "$m.so" -print -quit) || i_fail "registry module missing: $m"
   i_ok "registry module present: $m"
 done
 

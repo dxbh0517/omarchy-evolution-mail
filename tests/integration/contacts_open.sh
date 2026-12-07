@@ -96,7 +96,7 @@ names() {
   gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
     --method org.freedesktop.DBus.ListNames
 }
-book_active() { names | grep -Eq "'org\.gnome\.evolution\.dataserver\.AddressBook[0-9]+'"; }
+book_active() { grep -Eq "'org\.gnome\.evolution\.dataserver\.AddressBook[0-9]+'" < <(names); }
 
 gapplication action "$S3_BUS" create-from-remote "'addressbook'"
 s3_wait_for 20 book_active || i_fail "AddressBook factory never started (Contacts view did not load a book)"
