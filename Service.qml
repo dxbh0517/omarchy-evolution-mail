@@ -25,6 +25,9 @@ Item {
   // Injected by the shell.
   property var shell: null
   property var manifest: null
+  // Set when the bar widget embeds a widget-local fallback service (issue #12):
+  // no second IpcHandler target registration, no theme-mirroring writes.
+  property bool embedded: false
 
   readonly property string pluginId: "io.github.dxbh0517.evolution-mail"
   readonly property string ipcTarget: "dxbh-evolution-mail"
@@ -194,6 +197,7 @@ Item {
   }
 
   function mirrorOmarchy() {
+    if (embedded) return false
     var accent = omarchyAccent.length === 9 ? "#" + omarchyAccent.substring(3) : omarchyAccent
     var pairs = [["omarchy-accent", accent], ["omarchy-mono-font", omarchyMonoFont],
                  ["omarchy-color-scheme", systemColorScheme]]
@@ -326,10 +330,15 @@ Item {
     schemeGet.running = true
     schemeMonitor.running = true
     refresh()
+    // The embedded flag may be set by the instantiator right after creation;
+    // re-check once the event loop turns so no mirror write slips through.
+    if (embedded) Qt.callLater(mirrorOmarchy)
   }
 
-  // ---- IPC (CONTRACT: target dxbh-evolution-mail)
+  // ---- IPC (CONTRACT: target dxbh-evolution-mail). The widget's embedded
+  // fallback service must not claim the target a second time.
   IpcHandler {
+    enabled: !root.embedded
     target: root.ipcTarget
 
     function badgeText(): string { return root.badgeText() }

@@ -38,11 +38,43 @@ Ui.BarWidget {
 
   function resolveService() {
     var shell = barApi ? barApi.shell : null
-    var found = shell && typeof shell.serviceFor === "function" ? shell.serviceFor(root.pluginId) : null
-    if (found !== root.service)
-      root.service = found
+    // Only a real null answer from a callable serviceFor counts; a missing
+    // bar (detached) or a null shell leaves the widget without a bar host.
+    var callable = barApi !== null && shell !== null && shell !== undefined
+      && typeof shell.serviceFor === "function"
+    var found = callable ? shell.serviceFor(root.pluginId) : null
+    shellServiceNull = callable && found === null
+    var chosen = found !== null ? found : root.localService
+    if (chosen !== root.service)
+      root.service = chosen
     serviceRetry.tries = 0
     serviceRetry.running = !found && bar !== null
+    if (triesExhausted) embedFallback()
+  }
+
+  // Issue #12: replacement bars can hand out a facade whose serviceFor
+  // returns null even while the headless service runs. Retry for a minute;
+  // then embed the widget's own local Service instead of showing an empty
+  // badge (no second IpcHandler, no theme-mirroring writes).
+  property bool shellServiceNull: false
+  property bool triesExhausted: false
+  property var localService: null
+
+  Component {
+    id: localServiceComponent
+    // Same folder as this file: the test suite imports the plugin root as
+    // "Mail", which is not visible from inside this file.
+    Service {
+      embedded: true
+    }
+  }
+
+  function embedFallback() {
+    if (localService !== null || localServiceComponent === null)
+      return
+    localService = localServiceComponent.createObject(root)
+    if (localService !== root.service)
+      root.service = localService
   }
 
   Timer {
@@ -53,9 +85,13 @@ Ui.BarWidget {
     onTriggered: {
       tries++
       root.resolveService()
-      // Give up after a minute; the next bar change tries again.
-      if (tries > 240)
+      // Give up after a minute and keep the badge alive; the next bar
+      // change resets and tries again.
+      if (tries > 240) {
         running = false
+        root.triesExhausted = true
+        root.embedFallback()
+      }
     }
   }
 
@@ -94,7 +130,16 @@ Ui.BarWidget {
   implicitHeight: content.height
 
   Component.onCompleted: resolveService()
+  onShellServiceNullChanged: {
+    // The facade answered null: the retry timer keeps probing for the real
+    // service for a minute; when that window runs out (triesExhausted),
+    // embed the local one.
+    if (shellServiceNull && bar !== null && triesExhausted) embedFallback()
+  }
   onBarChanged: {
+    // A new host gets a fresh minute before the local-service fallback.
+    triesExhausted = false
+    localService = null
     resolveService()
     injectPanel()
   }
