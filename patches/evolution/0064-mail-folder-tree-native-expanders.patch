@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dxbh-evolution-mail <dxbh-evolution-mail@invalid>
+Date: Mon, 7 Dec 2026 16:51:10 -0500
+Subject: [PATCH] mail: native disclosure arrows in the sectioned folder tree
+
+Setting show_expanders off and a fixed level indentation for the whole
+sectioned tree hid GTK's disclosure arrows, so a parent label with
+children (Gmail Projects/Current) showed no expander and the child looked
+missing. Drop both overrides so nesting uses the native arrows and
+default indentation; keep the sectioned layout and click-to-toggle on
+account rows.
+
+Upstream-Status: Inappropriate [dxbh theme layout]
+Covers: DESIGN.md A3 (sidebar)
+Patch-Name: mail-folder-tree-native-expanders
+---
+ src/mail/em-folder-tree.c | 13 +++++--------
+ 1 file changed, 5 insertions(+), 8 deletions(-)
+
+diff --git a/src/mail/em-folder-tree.c b/src/mail/em-folder-tree.c
+index e67ff48d01c5bc82374fd6ea624f448fc63f5365..9eb473b687bfaf9e11543e4abcdfd82cb7b59d2b 100644
+--- a/src/mail/em-folder-tree.c
++++ b/src/mail/em-folder-tree.c
+@@ -4774,8 +4774,8 @@ em_folder_tree_select_store_when_added (EMFolderTree *folder_tree,
+  * @folder_tree: an #EMFolderTree
+  *
+  * Returns: whether account rows render with an avatar and expand on click,
+- *    without expander arrows, with unread counts right-aligned in their own
+- *    column
++ *    with native disclosure arrows and unread counts right-aligned in their
++ *    own column
+  *
+  * Since: 3.62
+  **/
+@@ -4798,12 +4798,9 @@ em_folder_tree_set_sectioned (EMFolderTree *folder_tree,
+ 
+ 	folder_tree->priv->sectioned = sectioned;
+ 
+-	/* Sectioned, rows expand on click (folder_tree_sectioned_toggle_row)
+-	 * and an account's folders line up with its name after the avatar,
+-	 * their subfolders a step further in. */
+-	gtk_tree_view_set_show_expanders (GTK_TREE_VIEW (folder_tree), !sectioned);
+-	gtk_tree_view_set_level_indentation (GTK_TREE_VIEW (folder_tree),
+-		sectioned ? FOLDER_TREE_SUBFOLDER_INDENT : 0);
++	/* Sectioned, account rows expand on click too
++	 * (folder_tree_sectioned_toggle_row), but nesting keeps GTK's native
++	 * disclosure arrows and indentation so parent labels reveal children. */
+ 
+ 	g_object_notify_by_pspec (G_OBJECT (folder_tree), properties[PROP_SECTIONED]);
+ 

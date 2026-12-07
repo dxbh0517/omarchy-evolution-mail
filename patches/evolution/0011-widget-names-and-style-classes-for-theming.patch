@@ -345,10 +345,10 @@ index 02de1c9ff06b2cf53c93586e1ac6fd4b16a6b84b..0df1f51afedecaa345a2e2fd2b06a63a
  	widget = e_preview_pane_new (E_WEB_VIEW (self->priv->display));
  
 diff --git a/src/mail/e-mail-remote-content-popover.c b/src/mail/e-mail-remote-content-popover.c
-index 902d3af25ad3fa7dfdf96a72782a5835ec110144..c0c8a28efef10e564a739dcac5f5e30862f72c92 100644
+index 5557f78f92a9640b3b64b92fec9b755d65507447..c71d516eb0bd027c39534278abb835b8b558f58a 100644
 --- a/src/mail/e-mail-remote-content-popover.c
 +++ b/src/mail/e-mail-remote-content-popover.c
-@@ -438,6 +438,8 @@ e_mail_remote_content_popover_run (EMailReader *reader,
+@@ -441,6 +441,8 @@ e_mail_remote_content_popover_run (EMailReader *reader,
  	g_return_if_fail (position != NULL);
  
  	popover = GTK_POPOVER (gtk_popover_new (relative_to));
