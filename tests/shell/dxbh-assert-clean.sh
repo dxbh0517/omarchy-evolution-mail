@@ -36,7 +36,7 @@ if [[ "${DXBH_EVOLUTION_MAIL_NO_SYSTEMD:-0}" != 1 ]] && command -v systemctl >/d
     if systemctl --user is-active --quiet "$u" 2>/dev/null; then bad "unit active: $u"; fi
   done
   frag="$(systemctl --user show -P FragmentPath evolution-source-registry.service 2>/dev/null || true)"
-  if [[ "$frag" == *dxbh-evolution-mail* ]] || systemctl --user cat evolution-source-registry.service 2>/dev/null | grep -q dxbh-evolution-mail; then
+  if [[ "$frag" == *dxbh-evolution-mail* ]] || grep -q dxbh-evolution-mail < <(systemctl --user cat evolution-source-registry.service 2>/dev/null); then
     bad "evolution-source-registry still points into our prefix"
   fi
 fi

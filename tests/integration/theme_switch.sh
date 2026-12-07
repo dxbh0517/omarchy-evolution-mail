@@ -21,9 +21,8 @@ S3_APP_PID=""
 
 s3_require_app() {
   [[ -x "$I_PREFIX/bin/evolution" ]] || i_skip "Evolution not built in $I_PREFIX (milestone M2)"
-  if [[ -z "$(find "$I_PREFIX/lib" -name 'module-dxbh-omarchy.so' -print -quit)" ]]; then
-    i_skip "module-dxbh-omarchy not built in $I_PREFIX (milestone M2)"
-  fi
+  grep -q . < <(find "$I_PREFIX/lib" -name 'module-dxbh-omarchy.so' -print -quit) \
+    || i_skip "module-dxbh-omarchy not built in $I_PREFIX (milestone M2)"
   [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] || i_skip "no display (skipped-no-display)"
 }
 
