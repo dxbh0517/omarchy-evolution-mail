@@ -21,8 +21,9 @@ S3_APP_PID=""
 
 s3_require_app() {
   [[ -x "$I_PREFIX/bin/evolution" ]] || i_skip "Evolution not built in $I_PREFIX (milestone M2)"
-  find "$I_PREFIX/lib" -name 'module-dxbh-omarchy.so' -print -quit | grep -q . \
-    || i_skip "module-dxbh-omarchy not built in $I_PREFIX (milestone M2)"
+  if [[ -z "$(find "$I_PREFIX/lib" -name 'module-dxbh-omarchy.so' -print -quit)" ]]; then
+    i_skip "module-dxbh-omarchy not built in $I_PREFIX (milestone M2)"
+  fi
   [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] || i_skip "no display (skipped-no-display)"
 }
 
@@ -38,7 +39,7 @@ s3_start_app() {
   S3_APP_PID=$!
   local n
   for n in $(seq 1 150); do
-    if gdbus introspect --session --dest "$S3_BUS" --object-path "$S3_PATH" 2>/dev/null | grep -q "$S3_IFACE"; then
+    if grep -q "$S3_IFACE" < <(gdbus introspect --session --dest "$S3_BUS" --object-path "$S3_PATH" 2>/dev/null); then
       return 0
     fi
     kill -0 "$S3_APP_PID" 2>/dev/null || i_fail "evolution exited early (see $HOME/evolution.log)"
