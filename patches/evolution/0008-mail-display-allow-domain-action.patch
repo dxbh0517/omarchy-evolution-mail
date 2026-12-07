@@ -29,16 +29,16 @@ Upstream-Status: Pending
 Covers: PLAN.md §2 patch 8, §8.H (suffix/registrable-domain matching in v1); CONTRACT debug AllowSite/IsSiteAllowed use these calls
 Patch-Name: mail-display-allow-domain-action
 ---
- src/mail/e-mail-remote-content-popover.c | 105 ++++++++++++++++++++++-
+ src/mail/e-mail-remote-content-popover.c | 108 ++++++++++++++++++++++-
  src/mail/e-mail-remote-content.c         |  75 ++++++++++++++++
  src/mail/e-mail-remote-content.h         |   7 ++
  3 files changed, 187 insertions(+), 3 deletions(-)
 
 diff --git a/src/mail/e-mail-remote-content-popover.c b/src/mail/e-mail-remote-content-popover.c
-index f997ab93d0d2894ed087c4070b927b1e06249ce7..902d3af25ad3fa7dfdf96a72782a5835ec110144 100644
+index f997ab93d0d2894ed087c4070b927b1e06249ce7..5557f78f92a9640b3b64b92fec9b755d65507447 100644
 --- a/src/mail/e-mail-remote-content-popover.c
 +++ b/src/mail/e-mail-remote-content-popover.c
-@@ -22,6 +22,9 @@ destroy_remote_content_popover (EMailReader *reader)
+@@ -24,6 +24,9 @@ destroy_remote_content_popover (EMailReader *reader)
  	g_object_set_data (G_OBJECT (reader), REMOTE_CONTENT_KEY_POPOVER, NULL);
  }
  
@@ -48,7 +48,7 @@ index f997ab93d0d2894ed087c4070b927b1e06249ce7..902d3af25ad3fa7dfdf96a72782a5835
  static void
  load_remote_content_clicked_cb (GtkButton *button,
  				EMailReader *reader)
-@@ -246,6 +246,22 @@ show_remote_content_popup (EMailReader *reader,
+@@ -246,6 +249,22 @@ show_remote_content_popup (EMailReader *reader,
  	g_list_free_full (mails, g_free);
  	g_list_free_full (sites, g_free);
  
@@ -71,7 +71,7 @@ index f997ab93d0d2894ed087c4070b927b1e06249ce7..902d3af25ad3fa7dfdf96a72782a5835
  	if (popup_menu) {
  		GtkWidget *box = gtk_widget_get_parent (GTK_WIDGET (toggle_button));
  		GtkWidget *item;
-@@ -296,12 +312,95 @@ options_remote_content_button_press_cb (GtkToggleButton *toggle_button,
+@@ -296,12 +315,95 @@ options_remote_content_button_press_cb (GtkToggleButton *toggle_button,
  	return FALSE;
  }
  
@@ -168,7 +168,7 @@ index f997ab93d0d2894ed087c4070b927b1e06249ce7..902d3af25ad3fa7dfdf96a72782a5835
  
  	gtk_style_context_add_class (gtk_widget_get_style_context (box), "linked");
  
-@@ -320,9 +419,9 @@ create_remote_content_alert_button (EMailReader *reader)
+@@ -320,9 +422,9 @@ create_remote_content_alert_button (EMailReader *reader)
  	arrow = gtk_image_new_from_icon_name ("pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
  	gtk_container_add (GTK_CONTAINER (button), arrow);
  

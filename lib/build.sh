@@ -234,7 +234,7 @@ dx_build() {
   elif [[ "$only" == dxbh-omarchy ]]; then
     _dx_build_module "$prefix" "$jobs" || dx_die "$DX_EXIT_BUILD" "build failed: dxbh-omarchy"
   else
-    dx_lock_components | grep -qx -- "$only" || dx_die "$DX_EXIT_ERROR" "unknown component: $only"
+    grep -qx -- "$only" < <(dx_lock_components) || dx_die "$DX_EXIT_ERROR" "unknown component: $only"
     _dx_cmake_component "$only" "$prefix" "$jobs" "$with_tests" || dx_die "$DX_EXIT_BUILD" "build failed: $only"
     return 0
   fi
