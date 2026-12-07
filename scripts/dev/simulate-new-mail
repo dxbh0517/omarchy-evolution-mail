@@ -40,7 +40,7 @@ if ! gdbus introspect --session --dest "$BUS" --object-path "$OBJ" >/dev/null 2>
   echo "simulate-new-mail: Evolution Mail is not running (no $BUS on the session bus)" >&2
   exit 1
 fi
-if ! gdbus introspect --session --dest "$BUS" --object-path "$OBJ" | grep -q InjectLocalMessage; then
+if ! grep -q InjectLocalMessage < <(gdbus introspect --session --dest "$BUS" --object-path "$OBJ"); then
   cat >&2 <<MSG
 simulate-new-mail: the running Evolution Mail was started without debug members.
 Restart it with DXBH_EVOLUTION_MAIL_DEBUG=1, for example:
