@@ -17,6 +17,9 @@ t_check "libmspack is a checked dep (EWS)" jq -e 'any(.deps.checked[]; .name == 
 t_check "disabled features add no deps (GOA off)" jq -e 'all(.deps.checked[]; .name != "goa-1.0")' <<<"$json"
 t_check "webkit2gtk required (OAUTH2_WEBKITGTK=ON)" jq -e 'any(.deps.checked[]; .name == "webkit2gtk-4.1" and .component == "evolution-data-server")' <<<"$json"
 
+# glib2-devel tools (issue #13): checked, and reported missing when absent.
+t_check "glib2-devel tools are checked deps" jq -e '([.deps.checked[] | select(.package == "glib2-devel") | .name] | sort) == ["gdbus-codegen", "glib-genmarshal", "glib-mkenums"]' <<<"$json"
+
 # All deps missing: pkg-config and every tool absent from PATH.
 mkdir -p "$T_ROOT/bin-empty"
 for b in bash jq sha256sum cut sort awk grep sed cat mktemp mv chmod dirname basename readlink find id date tr head wc printf env; do
@@ -26,6 +29,8 @@ rc=0; out="$(PATH="$T_ROOT/bin-empty" "$ctl" doctor --json 2>/dev/null)" || rc=$
 t_eq "doctor exits 2 when deps are missing" "$rc" 2
 t_check "missing list names libical-glib" jq -e '.deps.missing | index("libical-glib")' <<<"$out"
 t_check "package list maps to Arch names" jq -e '.deps.packages | index("libical")' <<<"$out"
+t_check "glib2-devel tools reported missing" jq -e '["glib-mkenums", "gdbus-codegen", "glib-genmarshal"] - .deps.missing | length == 0' <<<"$out"
+t_check "glib2-devel appears once in packages" jq -e '[.deps.packages[] | select(. == "glib2-devel")] | length == 1' <<<"$out"
 
 # Masks: fake runtime and persistent /dev/null links.
 rt="$XDG_RUNTIME_DIR/systemd/user"
