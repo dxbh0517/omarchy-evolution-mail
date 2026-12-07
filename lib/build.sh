@@ -18,6 +18,9 @@ bin   gperf                  gperf                  base  -
 bin   pkg-config             pkgconf                base  -
 bin   msgfmt                 gettext                base  -
 bin   glib-compile-schemas   glib2                  base  -
+bin   glib-mkenums           glib2-devel            base  -
+bin   gdbus-codegen          glib2-devel            base  -
+bin   glib-genmarshal        glib2-devel            base  -
 bin   git                    git                    base  -
 bin   jq                     jq                     base  -
 bin   curl                   curl                   base  -

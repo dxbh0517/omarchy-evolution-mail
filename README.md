@@ -34,7 +34,7 @@ This clones the plugin into
 - Omarchy 4.5 or newer (`omarchy-shell`, `omarchy pkg`).
 - Build tools and libraries for Evolution 3.62.2. `evolution-mail-ctl doctor`
   lists what is missing; setup installs it with `omarchy pkg add`:
-  `cmake ninja gcc gperf pkgconf gettext glib2 git jq curl xz libical libsoup3
+  `cmake ninja gcc gperf pkgconf gettext glib2 glib2-devel git jq curl xz libical libsoup3
   json-glib libsecret nss sqlite libxml2 krb5 gtk3 libcanberra libldap
   webkit2gtk-4.1 gspell gnome-autoar gnome-desktop gsettings-desktop-schemas
   shared-mime-info libnotify gcr cmark libytnef libmspack`.
