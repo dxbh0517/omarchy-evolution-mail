@@ -101,6 +101,25 @@ your keyring. The bar only reads unread counts (and, if you turn on
 private runtime file. Remote images stay blocked until you allow a sender or
 domain. Details: `docs/PRIVACY.md`.
 
+## Update
+
+```sh
+omarchy plugin update io.github.dxbh0517.evolution-mail
+```
+
+This fetches and fast-forward merges the plugin folder in place; nothing is
+rebuilt on its own. If the update changed the pinned upstream sources
+([`upstream/lock.json`](upstream/lock.json)), the doctor reports a **rebuild
+available** and the Mail panel offers it — or run:
+
+```sh
+evolution-mail-ctl bootstrap   # deps check → fetch → patch → build → activate
+```
+
+Activating a new build keeps the previous one, so if the new build misbehaves
+you can go back with `evolution-mail-ctl rollback`. Your mail, accounts and
+settings live in Evolution's own storage and are untouched by updates.
+
 ## Remove
 
 ```sh
