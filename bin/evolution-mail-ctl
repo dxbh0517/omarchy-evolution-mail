@@ -376,7 +376,7 @@ cmd_patches_check() {
   case "$rc" in
     0) echo "patches-check: ok" ;;
     2) dx_die "$DX_EXIT_DEPS" "patches-check: tarballs not fetched" ;;
-    *) dx_die "$DX_EXIT_ERROR" "patches-check: a patch does not apply" ;;
+    *) dx_die "$DX_EXIT_ERROR" "patches-check: a patch does not apply or its tarball could not be fetched" ;;
   esac
 }
 
