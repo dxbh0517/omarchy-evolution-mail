@@ -38,7 +38,7 @@ jobs:
           pacman -S --noconfirm --needed shellcheck \
             || pacman -S --noconfirm --needed uv
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
 
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -65,7 +65,7 @@ jobs:
         run: make submodule-check
 
       - name: Cache upstream tarballs
-        uses: actions/cache@v4
+        uses: actions/cache@v4.3.0
         with:
           path: ~/.cache/dxbh-evolution-mail/src
           key: upstream-${{ hashFiles('upstream/lock.json') }}
@@ -86,7 +86,7 @@ jobs:
           pacman -Syu --noconfirm --needed git cmake ninja pkgconf \
             evolution evolution-data-server libcanberra libsoup3
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
 
       - name: Compile modules/dxbh-omarchy
         run: make module-compile
