@@ -43,7 +43,13 @@ for component in "${components[@]}"; do
   url="$(dxp_lock "$component" url)"
   sha="$(dxp_lock "$component" sha256)"
   version="$(dxp_version_of_url "$url")"
-  tarball="$(dxp_fetch "$url" "$sha")"
+  # The fetch dies on failure (404, sha mismatch); its die must be reported
+  # for this component and not take this whole script down mid-run.
+  if ! tarball="$(dxp_fetch "$url" "$sha")"; then
+    echo "FAIL $component: ${url##*/} could not be fetched"
+    failed=1
+    continue
+  fi
   tree="$tmp/$component"
   dxp_pristine "$tarball" "$version" "$tree" >/dev/null
 
